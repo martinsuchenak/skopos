@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Implementing agents can delete files** with `git rm`. A plan that
+  removes or renames a file no longer leaves the old one behind (a rename
+  is the file written under its new name and the old one removed). Plain
+  `rm` and `git mv` stay refused.
+
 ## [0.51.1] — 2026-11-24
 
 ### Fixed

@@ -508,7 +508,9 @@ These hold for every runner, regardless of configuration.
   - **Instructions:** reach the agent only through the stage prompt; see
     [Repo knowledge](#repo-knowledge-agentsmd-skills-verification).
 - **Stage allowlists.** Plan is read-only; implement can edit and run a short
-  list of git and read commands; review can read and diff. Commits are
+  list of git and read commands, and deletes files only with `git rm` (no
+  `rm`, which with `checkout = "branch"` could reach the clone's `.git`; no
+  `git mv`, which moves a file into `.git/hooks` when asked to); review can read and diff. Commits are
   allowed only as `git commit -m …` (git then refuses `-F`, so a commit
   can't take its message from a file). Claude and opencode runs also refuse
   options of allowed commands that reach past the allowlist: `git --output`

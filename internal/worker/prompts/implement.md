@@ -25,9 +25,9 @@ half done:
 {{end}}```
 
 Read them (`git diff`, `git status`) before you start. Keep and finish what is right for the step.
-Undo changes to tracked files you do not keep with `git restore <file>`. You cannot delete files:
-if the earlier run added a file that does not belong, leave it out of your commits (stage files by
-name with `git add <file>`) and say so in your notes.
+Undo changes to tracked files you do not keep with `git restore <file>`. A file the earlier run
+added that does not belong: delete it with `git add <file>`, then `git rm -f <file>`, and say so
+in your notes.
 {{end}}
 {{if .ApprovalNotes}}
 # The approver's notes with the approval (answers to open questions; they take precedence over the plan where they differ)
@@ -78,6 +78,8 @@ about in words: the people who read them never see these numbers.
   (`git add <file>`, one or more), then `git commit -m "agent: step N - <step title>"`. Check
   `git status` first, and never stage files you did not mean to change. Leave `$`, backticks, `>`, `~`, `..` and paths
   starting with `/` out of the message (write `api/inbox`, `a to b`): the shell may refuse them.
+- Delete a file with `git rm <file>` (it stages the deletion for your next commit). To rename a
+  file, write it under the new name and `git rm` the old one.
 - Never push, never change remotes, upstreams, branches or git config. The tool pushes for you.
 - Verify each step as the plan says, with the commands you have. Repository-specific verification
   rules come from the repository instructions above.

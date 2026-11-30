@@ -51,10 +51,17 @@ var planTools = basePlanTools
 // baseImplTools: commits only as `git commit -m …` (the form the prompts
 // give) — with -m, git refuses -F/--file/-c/-C, so a commit cannot take its
 // message from a file outside the worktree (`git commit -F <file>` printed
-// the worker's env file back, found live).
+// the worker's env file back, found live). Files are deleted only with
+// `git rm`: it removes only what git tracks in the worktree (paths outside
+// it and behind a symlink are refused) and the deletion is part of the
+// commit; plain `rm` could reach the clone's .git with checkout = "branch".
+// No `git mv`: `git mv <tracked file> .git/hooks/<hook>` moves the file
+// there, executable bit and all, and exits 0 though it prints an error
+// (git 2.54) — a hook planted in the clone. A rename is a Write under the
+// new name and a `git rm` of the old one.
 var baseImplTools = []string{"Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "TodoWrite",
 	"Bash(git add:*)", "Bash(git commit -m:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
-	"Bash(git show:*)", "Bash(git restore:*)", "Bash(pwd)", "Bash(ls:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(mkdir:*)"}
+	"Bash(git show:*)", "Bash(git restore:*)", "Bash(git rm:*)", "Bash(pwd)", "Bash(ls:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(mkdir:*)"}
 var implTools = baseImplTools
 
 var baseReviewTools = []string{"Read", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"}
