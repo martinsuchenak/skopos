@@ -1,0 +1,42 @@
+name: image scan
+
+# Weekly scan of the published image's operating-system packages (Alpine and
+# what the Dockerfile installs: git, wget, ca-certificates, tzdata). They
+# change when Alpine ships a fix, not when skopos changes, so CI on a commit
+# would not notice; the image only picks a fix up at the next release. A
+# failing run means: cut a release (or rebuild the image) to take the fix.
+#
+# The skopos binary is left out (.github/grype.yaml): govulncheck in CI
+# checks Go code and the standard library, and knows which vulnerable code
+# skopos can reach.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to scan
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan ghcr.io/martinsuchenak/skopos
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Scan the image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ghcr.io/martinsuchenak/skopos:${{ inputs.tag || 'latest' }}
+          config: .github/grype.yaml
+          # Fail on what a rebuild would fix: high or critical, with a fix.
+          severity-cutoff: high
+          only-fixed: true
+          # A table goes to the run's log.
+          output-format: table

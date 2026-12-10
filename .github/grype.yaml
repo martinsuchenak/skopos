@@ -1,0 +1,6 @@
+# Grype settings for the weekly image scan (.github/workflows/image-scan.yml).
+# The skopos binary is not scanned here: govulncheck in CI checks Go code and
+# the standard library, and knows which vulnerable code skopos can reach,
+# where Grype would report everything in a module.
+exclude:
+  - /usr/local/bin/skopos

@@ -5,7 +5,7 @@
 ```bash
 task build-local      # dashboard (Bun) + binary for this machine, in bin/
 task check            # the CI gate: gofmt, vet, golangci-lint, tests under -race
-task vuln             # govulncheck
+task vuln             # govulncheck, and bun audit for the dashboard's packages
 task docker           # the image, from source
 task release:check    # goreleaser check + a snapshot release in dist/, nothing published
 ```
@@ -20,11 +20,20 @@ main:
 
 - **Go**: the dashboard build (the tests check the embedded bundle is a real
   one), gofmt, `go mod tidy` with no diff, `go mod verify`, vet,
-  golangci-lint, the tests and govulncheck;
+  golangci-lint, the tests, govulncheck, and `bun audit` (high or
+  critical) for the dashboard's packages;
 - **race**: the tests under the race detector;
 - **cross**: a build for each release platform besides linux/amd64;
 - **docker**: the image builds and runs `--version`, and `goreleaser check`
   accepts `.goreleaser.yml`.
+
+`.github/workflows/image-scan.yml` scans the published image
+(`ghcr.io/martinsuchenak/skopos:latest`) every Monday with Grype, and can be
+run by hand for another tag. It checks the image's operating-system packages
+(Alpine, git, wget, ca-certificates, tzdata), which change when Alpine ships
+a fix, not when skopos does; the skopos binary is left out
+(`.github/grype.yaml`), since govulncheck covers it. A run fails on a high or
+critical vulnerability that has a fix: cut a release to take it.
 
 Actions are pinned to commit hashes, with the version in a trailing comment:
 a tag can be moved to other code. `build/ci_test.go` fails on an unpinned

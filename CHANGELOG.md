@@ -4,6 +4,27 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **A weekly scan of the published image** with Grype: a high or critical
+  vulnerability with a fix in its Alpine packages fails the run, which means
+  the next release should come soon. CI also runs `bun audit` over the
+  dashboard's packages, and so does `task vuln`.
+
+### Changed
+
+- **Built with Go 1.27.5** (was 1.27.4), for builds, CI, the Docker image
+  and releases; govulncheck reports no vulnerabilities.
+- **Dependency updates:** `paularlott/mcp` v0.41.0, `paularlott/cli`
+  v0.10.3, `modernc.org/sqlite` v1.64.0, `gotreesitter` v0.59.0,
+  `golang.org/x/net` v0.65.0. On the dashboard's build side, Alpine.js
+  3.17.6, CodeMirror (`@codemirror/view` 6.44.2) and `vite` 8.4.2; the
+  Docker image's frontend stage uses `oven/bun` 1.4.5. In the workflows,
+  `actions/setup-go` v7.1.0, `sigstore/cosign-installer` v4.1.4 and
+  `anchore/sbom-action` v0.24.4.
+
 ## [0.53.0] — 2026-12-10
 
 ### Changed

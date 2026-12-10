@@ -2,7 +2,7 @@ version: '3'
 
 env:
   # The Go CI, the Dockerfile and releases build with (go.mod's go line).
-  GOTOOLCHAIN: go1.27.4
+  GOTOOLCHAIN: go1.27.5
 
 vars:
   APP_NAME: skopos
@@ -110,9 +110,10 @@ tasks:
       - go mod verify
 
   vuln:
-    desc: Check dependencies and the standard library for known vulnerabilities (govulncheck)
+    desc: Check dependencies and the standard library (govulncheck) and the dashboard's packages (bun audit) for known vulnerabilities
     cmds:
       - govulncheck ./...
+      - cd web && bun audit --audit-level=high
 
   check:
     desc: Full CI gate — gofmt + vet + lint + tests with race detector
