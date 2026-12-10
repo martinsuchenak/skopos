@@ -6,6 +6,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **The Docker image takes Alpine's package fixes when it is built**
+  (`apk upgrade`). The base image's own packages stayed as old as the
+  `alpine:3.24` tag, and the 0.53.0 image shipped OpenSSL 3.5.9-r0,
+  zlib 1.3.2 and busybox r31 with high and critical vulnerabilities that
+  had fixes (found by the new image scan). Images built now carry
+  OpenSSL 3.5.10, zlib 1.4 and busybox r32. The binaries were not
+  affected.
+
 ### Added
 
 - **A weekly scan of the published image** with Grype: a high or critical

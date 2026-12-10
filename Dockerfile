@@ -34,7 +34,10 @@ FROM alpine:3.24
 # UID 1000: skopos.nomad runs Litestream as 1000:1000 on the same files.
 # git: the code index's server-side refresher clones and pulls the
 # registered workspaces (internal/codeindex/refresh.go).
-RUN apk add --no-cache ca-certificates tzdata wget git \
+# apk upgrade: the base image's own packages (OpenSSL, zlib, busybox) are as
+# old as the alpine tag; apk add alone would leave their fixes out.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata wget git \
     && adduser -D -u 1000 -h /app skopos
 
 # On the PATH and outside /app, so a volume mounted at /app never shadows
