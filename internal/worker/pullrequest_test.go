@@ -265,11 +265,10 @@ func TestSweepBranches(t *testing.T) {
 	if present(local) || !branchExists("agent/d") {
 		t.Fatal("done: an unpushed local branch is the only copy and stays")
 	}
-	if _, err := os.Stat(filepath.Join(w.outcomesDir(), approved+".json")); err != nil {
-		t.Fatal("done with a pull request: its outcome is watched")
-	}
-	if _, err := os.Stat(filepath.Join(w.outcomesDir(), local+".json")); err == nil {
-		t.Fatal("done without a pull request: nothing to watch")
+	// What becomes of the pull request is the server's outcome checks'
+	// business now: the sweep starts no local watch.
+	if _, err := os.Stat(w.outcomesDir()); err == nil {
+		t.Fatal("done: the sweep starts no local outcome watch")
 	}
 	for _, id := range []string{rejected, live, gone} {
 		if !present(id) {

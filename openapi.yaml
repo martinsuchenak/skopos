@@ -3048,7 +3048,7 @@ paths:
   /api/inbox/{id}/outcome:
     get:
       summary: What became of the item's branch after sign-off
-      description: "Merged, closed without merging, or still open when the worker stopped watching (30 days after sign-off). Recorded for later rules and analyses; nothing decides on it."
+      description: "Merged, closed without merging, or still open 30 days after sign-off, as a worker of the workspace looked it up. Recorded for later rules and analyses; nothing decides on it."
       operationId: getItemOutcome
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/InboxItemId" }]
@@ -4189,6 +4189,80 @@ paths:
         "204": { description: Marked offline }
         "401": { description: Unauthorized }
         "404": { description: No such worker for this key }
+
+  /api/workers/{id}/outcome-checks:
+    post:
+      summary: Take due look-ups of signed-off items' pull requests (worker keys)
+      description: >
+        Up to 5 look-ups, in the workspaces named that are in the key's scope,
+        each leased to the worker for 10 minutes. A look-up is due for a done
+        item with a pull request and no outcome yet: hourly in the first week
+        after sign-off, then daily; `final` is set once 30 days have passed.
+      operationId: claimOutcomeChecks
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                workspaces: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: The look-ups handed out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        item_id: { type: string }
+                        workspace_id: { type: string }
+                        pr_url: { type: string }
+                        signed_head: { type: string }
+                        final: { type: boolean }
+        "401": { description: Unauthorized }
+        "403": { description: Not a worker key }
+
+  /api/workers/{id}/outcome-checks/{item}:
+    post:
+      summary: What the worker found for a look-up it holds
+      description: >
+        Merged or closed (or open once the look-up is final) is recorded as the
+        item's outcome; open is looked up again later; `error` counts a failed
+        look-up, and five in a row make it daily.
+      operationId: reportOutcomeCheck
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: item, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                state: { type: string, enum: [merged, closed, open] }
+                merge_sha: { type: string }
+                head_sha: { type: string }
+                merged_at: { type: string, format: date-time }
+                closed_at: { type: string, format: date-time }
+                error: { type: string }
+      responses:
+        "204": { description: Recorded }
+        "400": { description: Invalid result }
+        "401": { description: Unauthorized }
+        "403": { description: Not a worker key }
+        "404": { description: Unknown item }
+        "409": { description: The worker does not hold this look-up }
 
   /api/runs/{id}:
     get:
@@ -5439,6 +5513,7 @@ components:
         state: { type: string, enum: [merged, closed, open] }
         pr_url: { type: string }
         merge_sha: { type: string }
+        head_sha: { type: string, description: "The pull request's last commit when it was merged or closed" }
         merged_at: { type: string, format: date-time }
         closed_at: { type: string, format: date-time }
         reported_at: { type: string, format: date-time }

@@ -400,6 +400,11 @@ END;`); err != nil {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_group ON runs(group_id) WHERE group_id IS NOT NULL`); err != nil {
 		return fmt.Errorf("indexing runs.group_id: %w", err)
 	}
+	// item_outcomes.head_sha: the pull request's head when it was merged or
+	// closed, to compare with the head the person signed off.
+	if err := ensureColumn(db, "item_outcomes", "head_sha", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return nil
 }
 

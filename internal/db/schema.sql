@@ -666,6 +666,23 @@ CREATE TABLE IF NOT EXISTS item_outcomes (
     reported_by  TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
+-- Outcome checks (internal/inbox/outcomecheck.go): when the next look-up
+-- of a signed-off item's pull request is due, and which worker holds it.
+-- The checks themselves are derived (a done item with a pull request and no
+-- outcome yet); a row exists once a worker took one, and goes with the
+-- item. next_ms = outcomeGaveUp: the window ended with the look-up still
+-- failing. Unix ms.
+CREATE TABLE IF NOT EXISTS outcome_checks (
+    item_id         TEXT PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    next_ms         INTEGER NOT NULL DEFAULT 0,
+    lease_ms        INTEGER NOT NULL DEFAULT 0,
+    worker_id       TEXT NOT NULL DEFAULT '',
+    key_id          TEXT NOT NULL DEFAULT '',
+    tries           INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+    last_error      TEXT NOT NULL DEFAULT '',
+    last_checked_ms INTEGER
+) STRICT;
+
 -- Review findings as records (internal/findings): what a review, QA run,
 -- review-only run or second opinion found, one row each, never changed.
 -- source: 'run' = recorded when the run reported; 'imported' = taken from

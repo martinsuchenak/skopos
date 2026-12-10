@@ -138,6 +138,10 @@ stuck_threshold_minutes = 15
 [cleanup]
 # Days to retain data before automatic cleanup (0 disables the cleanup worker).
 retention_days = 30
+# Days a done or discarded item (with its plan) is kept after it closed, and
+# the logs of its runs (0 keeps them).
+items_days = 400
+run_logs_days = 120
 
 [codeindex]
 # Directory for per-workspace code index databases.

@@ -24,6 +24,7 @@ const (
 	TypeItemStatusChanged = "item.status_changed"
 	TypeItemNeedsYou      = "item.needs_you"
 	TypeItemClosed        = "item.closed"
+	TypeItemOutcome       = "item.outcome"
 	TypePlanReady         = "plan.ready"
 	TypeQuestionsWaiting  = "questions.waiting"
 	TypeQuestionsAnswered = "questions.answered"
@@ -37,7 +38,7 @@ const (
 
 // Types is every type a subscription may name.
 var Types = []string{
-	TypeItemCreated, TypeItemStatusChanged, TypeItemNeedsYou, TypeItemClosed, TypePlanReady,
+	TypeItemCreated, TypeItemStatusChanged, TypeItemNeedsYou, TypeItemClosed, TypeItemOutcome, TypePlanReady,
 	TypeQuestionsWaiting, TypeQuestionsAnswered, TypeRunStarted, TypeRunFinished,
 	TypeChecksFinished, TypeReviewFinished, TypePROpened,
 }

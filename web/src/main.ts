@@ -29,8 +29,9 @@ type PlanForm = { name: string; description: string; branch_name: string };
 type ItemForm = { title: string; description: string; phase: string; depends_on: string };
 type InboxPlanSummary = { id: string; name: string; status: string };
 // What became of a signed-off item's branch (the worker reports it).
-type ItemOutcome = { state: 'merged' | 'closed' | 'open'; pr_url?: string; merge_sha?: string; merged_at?: string; closed_at?: string };
-type InboxItem = { id: string; workspace_id?: string; title: string; tags: string[]; status: string; priority?: number; claimed_by_agent_id?: string; author_agent_id: string; plan_id?: string; plan?: InboxPlanSummary; agents?: string; branch?: string; ref?: string; external_url?: string; flow?: string; needs?: string[]; auto_approve_plan?: boolean; auto_approve_by?: string; created_at: string; updated_at: string; status_since?: string; outcome?: ItemOutcome; branch_tip?: BranchTip; excerpt?: string };
+type ItemOutcome = { state: 'merged' | 'closed' | 'open'; pr_url?: string; merge_sha?: string; merged_at?: string; closed_at?: string; head_sha?: string };
+type OutcomeCheck = { last_checked?: string; last_error?: string; parked?: boolean; gave_up?: boolean };
+type InboxItem = { id: string; workspace_id?: string; title: string; tags: string[]; status: string; priority?: number; claimed_by_agent_id?: string; author_agent_id: string; plan_id?: string; plan?: InboxPlanSummary; agents?: string; branch?: string; ref?: string; external_url?: string; flow?: string; needs?: string[]; auto_approve_plan?: boolean; auto_approve_by?: string; created_at: string; updated_at: string; status_since?: string; outcome?: ItemOutcome; outcome_check?: OutcomeCheck; branch_tip?: BranchTip; excerpt?: string };
 // Commits on an item's branch after the one review and QA tested, as the
 // implementing worker last saw them (inbox.BranchTip).
 type BranchTip = { head: string; sha: string; local?: boolean; rewritten?: boolean; worker?: string; commits?: { sha: string; author?: string; subject?: string }[] };
@@ -2595,9 +2596,10 @@ const appState = () => ({
     return out.concat(m.current >= 8 ? this.mergeStage() : []).filter((s: StageRow) => !s.hidden);
   },
   // mergeStage: the step after sign-off, what became of the branch's pull
-  // request (the worker watches it and reports): merged, closed without
-  // merging, still open 30 days later, or not reported yet. None for an
-  // item without a pull request.
+  // request (the server hands the look-up to any worker of the workspace):
+  // merged, closed without merging, still open 30 days later, or not
+  // known yet — with when it was last looked up, or why it can't be. None
+  // for an item without a pull request.
   mergeStage(): StageRow[] {
     const item = this.previewItem;
     if (!item || item.status !== 'done') return [];
@@ -2606,18 +2608,27 @@ const appState = () => ({
     if (!o && !pr) return [];
     const links: LinkRow[] = pr ? [{ key: 'pr|' + pr, href: pr, text: 'Pull request' }] : [];
     let state = 'up', when = '', at = '', lines: string[];
+    const after = o && o.head_sha && this.reviewHead() && o.head_sha !== this.reviewHead() ? ' Commits were added after your sign-off (its head was ' + o.head_sha.slice(0, 7) + ').' : '';
     if (!o) {
-      lines = ['Not merged yet, as far as skopos knows: the worker that implemented the item checks the pull request hourly and records when it is merged or closed.'];
+      const c = item.outcome_check;
+      if (c && c.last_error) {
+        state = 'flag';
+        lines = [c.gave_up
+          ? 'The pull request could not be looked up, and skopos stopped trying 30 days after sign-off: ' + c.last_error
+          : 'The pull request could not be looked up' + (c.parked ? ' (now tried daily)' : '') + ': ' + c.last_error];
+      } else {
+        lines = ['Not merged yet, as far as skopos knows' + (c && c.last_checked ? ' (looked up ' + this.timeWhen(c.last_checked) + ')' : '') + '. A worker of the workspace looks the pull request up hourly in the first week, then daily, for 30 days.'];
+      }
     } else if (o.state === 'merged') {
       state = 'done';
       when = o.merged_at ? this.timeWhen(o.merged_at) : '';
       at = o.merged_at || '';
-      lines = ['Merged' + (o.merged_at ? ' ' + this.formatDateTime(o.merged_at) : '') + (o.merge_sha ? ', merge commit ' + o.merge_sha.slice(0, 7) : '') + '.'];
+      lines = ['Merged' + (o.merged_at ? ' ' + this.formatDateTime(o.merged_at) : '') + (o.merge_sha ? ', merge commit ' + o.merge_sha.slice(0, 7) : '') + '.' + after];
     } else if (o.state === 'closed') {
       state = 'flag';
       when = o.closed_at ? this.timeWhen(o.closed_at) : '';
       at = o.closed_at || '';
-      lines = ['The pull request was closed without merging' + (o.closed_at ? ' ' + this.formatDateTime(o.closed_at) : '') + '.'];
+      lines = ['The pull request was closed without merging' + (o.closed_at ? ' ' + this.formatDateTime(o.closed_at) : '') + '.' + after];
     } else {
       state = 'flag';
       lines = ['The pull request was still open 30 days after sign-off; skopos no longer watches it.'];

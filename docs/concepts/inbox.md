@@ -216,6 +216,8 @@ becomes.
 
 ## Retention
 
-`discarded` and `done` items are deleted by the cleanup worker after the
-retention window (`cleanup.retention_days`); `open`, `in_progress`, and
-`converted` items are never auto-deleted.
+`discarded` and `done` items are deleted by the cleanup worker
+`cleanup.items_days` (400 by default) after they closed, with the plan they
+link to; `open`, `in_progress`, and `converted` items are never
+auto-deleted. A signed-off item whose pull request has no outcome yet is
+kept until its outcome can no longer be looked up (37 days).

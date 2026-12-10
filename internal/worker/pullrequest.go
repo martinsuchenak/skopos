@@ -22,6 +22,7 @@ import (
 type prClient struct {
 	kind    string // github | gitea
 	apiBase string // https://api.github.com, https://host/api/v1, …
+	host    string // the push remote's host: where the forge's pull request pages are ("" = an srv+ remote)
 	owner   string
 	repo    string
 	token   string
@@ -43,8 +44,11 @@ type PullRequest struct {
 	// Body tells skopos's pull requests from someone else's on a branch
 	// taken over (prMarker).
 	Body string `json:"body"`
+	// Head: the branch, and the commit the pull request holds (at merge
+	// or close, the one it ended with: read for the branch's outcome).
 	Head struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -69,7 +73,11 @@ func newPRClient(kind, remoteURL, token string) (*prClient, error) {
 	if prefix != "" {
 		prefix = "/" + prefix
 	}
-	c := &prClient{kind: kind, owner: owner, repo: repo, token: token, http: &http.Client{Timeout: 30 * time.Second}}
+	host := u.Host
+	if srvurl.IsSRV(remoteURL) {
+		host = "" // a service name: the forge's pages carry the host it resolves to
+	}
+	c := &prClient{kind: kind, host: host, owner: owner, repo: repo, token: token, http: &http.Client{Timeout: 30 * time.Second}}
 	switch kind {
 	case "github":
 		if strings.EqualFold(u.Host, "github.com") {

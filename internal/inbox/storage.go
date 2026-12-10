@@ -18,6 +18,14 @@ type Store interface {
 	// PutOutcome / GetOutcome: what became of the item's branch (outcome.go).
 	PutOutcome(ctx context.Context, workspaceID string, o Outcome) error
 	GetOutcome(ctx context.Context, itemID string) (*Outcome, error)
+	// Outcome checks: look-ups of signed-off items' pull requests handed
+	// to workers (outcomecheck.go).
+	ClaimOutcomeChecks(ctx context.Context, workspaces []string, workerID, keyID string, now time.Time, limit int) ([]OutcomeCheck, error)
+	OutcomeCheckHeld(ctx context.Context, itemID, workerID, keyID string) (bool, error)
+	RescheduleOutcomeCheck(ctx context.Context, itemID string, next, checked time.Time) error
+	FailOutcomeCheck(ctx context.Context, itemID, reason string, now time.Time, parkAfter int, final bool) error
+	DropOutcomeCheck(ctx context.Context, itemID string) error
+	ItemPRURL(ctx context.Context, itemID string) string
 	// PutBranchTip: where the branch stands after review and QA, nil to
 	// clear (branchtip.go).
 	PutBranchTip(ctx context.Context, itemID, workspaceID string, tip *BranchTip) error
@@ -132,13 +140,14 @@ const itemColumns = `
 	i.id, i.workspace_id, i.title, i.content, i.tags, i.status, i.priority,
 	i.claimed_by_agent_id, i.author_agent_id, i.plan_id, i.slack_thread_ts, i.agents, i.branch, i.ref, i.flow, i.external_url, i.needs, i.auto_approve_by, i.template, i.template_rev, i.created_at, i.updated_at, i.status_since_ms,
 	p.name, p.status,
-	o.state, o.pr_url, o.merge_sha, o.merged_ms, o.closed_ms,
+	o.state, o.pr_url, o.merge_sha, o.head_sha, o.merged_ms, o.closed_ms,
+	oc.last_checked_ms, oc.last_error, oc.tries, oc.next_ms,
 	t.head, t.tip, t.worker, t.commits, t.local, t.rewritten, t.reported_ms
 `
 
 // itemFrom is the FROM of every item read: the linked plan's summary and
 // what became of the item's branch (item_outcomes).
-const itemFrom = `FROM inbox_items i LEFT JOIN plans p ON p.id = i.plan_id LEFT JOIN item_outcomes o ON o.item_id = i.id LEFT JOIN item_branch_tips t ON t.item_id = i.id`
+const itemFrom = `FROM inbox_items i LEFT JOIN plans p ON p.id = i.plan_id LEFT JOIN item_outcomes o ON o.item_id = i.id LEFT JOIN outcome_checks oc ON oc.item_id = i.id LEFT JOIN item_branch_tips t ON t.item_id = i.id`
 
 // itemOrder is the partial-order contract: prioritized items first (ascending
 // priority), the unprioritized tail after them (newest first) — the board and
@@ -626,13 +635,16 @@ func scanItem(row rowScanner) (Item, error) {
 	var tags, needs string
 	var createdAt, updatedAt string
 	var statusSince sql.NullInt64
-	var outState, outPR, outSHA sql.NullString
+	var outState, outPR, outSHA, outHead sql.NullString
 	var outMerged, outClosed sql.NullInt64
+	var checkAt, checkTries, checkNext sql.NullInt64
+	var checkErr sql.NullString
 	var tipHead, tipSHA, tipWorker, tipCommits sql.NullString
 	var tipLocal, tipRewritten, tipReported sql.NullInt64
 	if err := row.Scan(&item.ID, &workspace, &item.Title, &item.Content, &tags, &item.Status, &priority,
 		&claimedBy, &item.AuthorAgentID, &planID, &item.SlackThreadTS, &agents, &item.Branch, &item.Ref, &item.Flow, &item.ExternalURL, &needs, &item.AutoApproveBy, &item.Template, &item.TemplateRev, &createdAt, &updatedAt, &statusSince, &planName, &planStatus,
-		&outState, &outPR, &outSHA, &outMerged, &outClosed,
+		&outState, &outPR, &outSHA, &outHead, &outMerged, &outClosed,
+		&checkAt, &checkErr, &checkTries, &checkNext,
 		&tipHead, &tipSHA, &tipWorker, &tipCommits, &tipLocal, &tipRewritten, &tipReported); err != nil {
 		return item, fmt.Errorf("scanning inbox item: %w", err)
 	}
@@ -673,7 +685,9 @@ func scanItem(row rowScanner) (Item, error) {
 			t := time.UnixMilli(v.Int64).UTC()
 			return &t
 		}
-		item.Outcome = &BranchOutcome{State: outState.String, PRURL: outPR.String, MergeSHA: outSHA.String, MergedAt: at(outMerged), ClosedAt: at(outClosed)}
+		item.Outcome = &BranchOutcome{State: outState.String, PRURL: outPR.String, MergeSHA: outSHA.String, HeadSHA: outHead.String, MergedAt: at(outMerged), ClosedAt: at(outClosed)}
+	} else {
+		item.OutcomeCheck = outcomeCheckFrom(checkAt, checkErr, checkTries, checkNext)
 	}
 	item.BranchTip = branchTipFrom(tipHead, tipSHA, tipWorker, tipCommits, tipLocal, tipRewritten, tipReported)
 	return item, nil

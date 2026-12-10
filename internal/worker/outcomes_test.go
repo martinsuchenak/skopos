@@ -72,7 +72,7 @@ func TestSweepOutcomes(t *testing.T) {
 	w := &Worker{cfg: &Config{ID: "worker-1", StateDir: t.TempDir(), Repos: map[string]*Repo{"ws": repo}}, client: NewClient(srv.URL, "k"), log: slog.Default()}
 	start := time.Now()
 	for id, n := range map[string]int{merged: 1, open: 2, closed: 3, gonePR: 4, goneItm: 5} {
-		w.watchOutcome(branchRecord{ItemID: id, WorkspaceID: "ws", PRNumber: n, PRURL: fmt.Sprintf("https://forge/o/r/pulls/%d", n)}, start)
+		w.saveWatch(outcomeWatchRecord{ItemID: id, WorkspaceID: "ws", PRNumber: n, PRURL: fmt.Sprintf("https://forge/o/r/pulls/%d", n), SinceMS: start.UnixMilli()})
 	}
 	watched := func(id string) bool {
 		_, err := os.Stat(filepath.Join(w.outcomesDir(), id+".json"))

@@ -36,6 +36,20 @@ func cleanupCmd() *cli.Command {
 				ConfigPath:   []string{"cleanup.retention_days"},
 				EnvVars:      []string{"CLEANUP_RETENTION_DAYS"},
 			},
+			&cli.IntFlag{
+				Name:         "items-days",
+				DefaultValue: cleanup.DefaultItemsDays,
+				Usage:        "Days a done or discarded item, with its plan, is kept after it closed (0 keeps them)",
+				ConfigPath:   []string{"cleanup.items_days"},
+				EnvVars:      []string{"CLEANUP_ITEMS_DAYS"},
+			},
+			&cli.IntFlag{
+				Name:         "run-logs-days",
+				DefaultValue: cleanup.DefaultRunLogsDays,
+				Usage:        "Days the logs of an item's runs are kept after the item closed (0 keeps them)",
+				ConfigPath:   []string{"cleanup.run_logs_days"},
+				EnvVars:      []string{"CLEANUP_RUN_LOGS_DAYS"},
+			},
 		},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
 			log := logslog.New(logslog.Config{
@@ -54,8 +68,11 @@ func cleanupCmd() *cli.Command {
 			}
 
 			retention := time.Duration(cmd.GetInt("retention-days")) * 24 * time.Hour
-			cleaner := cleanup.NewCleaner(sqlDB, retention, log, nil) // one-shot CLI run: no SSE clients to notify
-			fmt.Printf("Cleaning up data older than %d days...\n", cmd.GetInt("retention-days"))
+			// One-shot CLI run: no SSE clients to notify.
+			cleaner := cleanup.NewCleaner(sqlDB, retention, log, nil).
+				SetRecordAges(days(cmd.GetInt("items-days")), days(cmd.GetInt("run-logs-days")))
+			fmt.Printf("Cleaning up data older than %d days (closed items after %d days, their run logs after %d)...\n",
+				cmd.GetInt("retention-days"), cmd.GetInt("items-days"), cmd.GetInt("run-logs-days"))
 			if err := cleaner.RunOnce(ctx); err != nil {
 				return err
 			}
@@ -63,4 +80,9 @@ func cleanupCmd() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// days: a number of days from a flag as a duration (0 stays 0).
+func days(n int) time.Duration {
+	return time.Duration(n) * 24 * time.Hour
 }

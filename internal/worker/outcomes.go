@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// What became of a signed-off item's branch: after the sweep cleans up a
-// done item that has a pull request, the worker keeps watching the pull
-// request and reports to the server when it is merged or closed, or that it
-// is still open when the watch ends. Recorded for later rules and analyses
-// (the server's inbox.Outcome); nothing decides on it.
+// What became of a signed-off item's branch, the way releases before the
+// server's outcome checks (outcomechecks.go) followed it: a watch file per
+// item in <state_dir>/outcomes, started by the implementing worker's sweep.
+// No watch is started any more; the files a worker still holds are swept
+// until each ends, then this goes.
 
 const (
 	// outcomeCheckEvery spaces the lookups of one pull request.
@@ -37,14 +37,6 @@ type outcomeWatchRecord struct {
 }
 
 func (w *Worker) outcomesDir() string { return filepath.Join(w.cfg.StateDir, "outcomes") }
-
-// watchOutcome starts watching a done item's pull request.
-func (w *Worker) watchOutcome(rec branchRecord, now time.Time) {
-	if rec.PRNumber <= 0 || !reRecordID.MatchString(rec.ItemID) {
-		return
-	}
-	w.saveWatch(outcomeWatchRecord{ItemID: rec.ItemID, WorkspaceID: rec.WorkspaceID, PRNumber: rec.PRNumber, PRURL: rec.PRURL, SinceMS: now.UnixMilli()})
-}
 
 func (w *Worker) saveWatch(o outcomeWatchRecord) {
 	b, err := json.Marshal(o)

@@ -140,7 +140,9 @@ func (w *Worker) maybeSweep(ctx context.Context) {
 //     then clean up as for done.
 //   - missing (404) for over missingGrace: remove the worktree only.
 //
-// A done item's pull request is then watched (outcomes.go).
+// What becomes of a done item's pull request is looked up through the
+// server's outcome checks (outcomechecks.go), by any worker of the
+// workspace.
 //
 // A lookup or close that fails for a transient reason keeps the record for
 // the next sweep.
@@ -228,10 +230,6 @@ func (w *Worker) sweepBranches(ctx context.Context, now time.Time) {
 		}
 		w.dropBranch(rec.ItemID)
 		w.dropBranchIndex(ctx, rec.WorkspaceID, rec.Branch)
-		if status == "done" {
-			// Signed off: watch what becomes of its pull request.
-			w.watchOutcome(rec, now)
-		}
 		log.Info("cleaned up the finished item's worktree", "worktree", rec.Worktree, "local_branch_deleted", deleteBranch)
 	}
 }

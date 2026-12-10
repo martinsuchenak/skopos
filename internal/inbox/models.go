@@ -168,6 +168,9 @@ type Item struct {
 	// Outcome: what became of the item's branch after sign-off, when the
 	// worker reported it (outcome.go).
 	Outcome *BranchOutcome `json:"outcome,omitempty"`
+	// OutcomeCheck: how the look-up of the branch's pull request is going
+	// while no outcome is recorded (outcomecheck.go); nil before the first.
+	OutcomeCheck *OutcomeCheckState `json:"outcome_check,omitempty"`
 	// BranchTip: commits on the branch after the one review and QA tested,
 	// as the implementing worker last saw them (branchtip.go).
 	BranchTip *BranchTip `json:"branch_tip,omitempty"`

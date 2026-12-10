@@ -787,11 +787,7 @@ worker looks up the items it implemented:
 
 - **Done:** it removes the item's worktree, and the local branch too if the
   last round pushed it. An unpushed branch is the only copy of the work, so
-  it stays. The pull request stays for you to merge. The worker then
-  watches it: when it is merged or closed it reports that to skopos (with
-  the merge commit and time), looking it up at most once an hour; one still
-  open 30 days after sign-off is reported as open and no longer watched.
-  `GET /api/inbox/{id}/outcome` reads what was reported.
+  it stays. The pull request stays for you to merge.
 - **Rejected:** a run still in progress stops at its next heartbeat (every
   30s): skopos answers 410, and the worker ends the run's context, which
   kills the agent's process group. Nothing more is pushed or reported, and a
@@ -831,6 +827,21 @@ the checks, a fix round by the implementer when a check fails, and the
 push, with no agent turn when the checks pass. Its report lists the
 commits it took in, and review and QA run again on its head. A branch that
 no longer holds the tested commit (rewritten) stops for a person.
+
+**What became of the pull request.** When idle, at most every 10 minutes,
+the worker asks the server for the pull requests of signed-off items it
+should look up, in the workspaces whose push block has a forge `kind` and a
+token that is set. It may get any item of those workspaces, whichever
+worker implemented it. It looks each one up with the workspace's push token
+(at most a minute per round) and tells the server what it found: merged,
+closed, or still open. The server records the outcome, or hands out the
+next look-up of the same pull request an hour later (a day later after the
+first week). A pull request whose address is not on the worker's push
+remote is never looked up with its token. A look-up that fails five times
+in a row is then tried only daily, and the item preview shows why; one
+still failing 30 days after sign-off is no longer tried. Only
+worker keys get these look-ups. A worker of an earlier release keeps
+following the pull requests it was already watching until each one ends.
 
 ## Branch names and existing branches
 
@@ -1632,7 +1643,8 @@ print:
   on the running step, **Log** on finished steps and in Run history. Lines
   appear within a second (the panel long-polls), and a live view moves to
   the item's next run when it starts ("Move to the next run"); skopos keeps each run's log (8 MB at most)
-  for the cleanup retention (`cleanup.retention_days`, 30 days by default).
+  while the item is open and `cleanup.run_logs_days` (120 by default) after
+  it closed.
 - **To the log output,** when one is configured (`LOG_OUTPUT_URL` in
   `skopos-worker.env`; see [Log output](../configuration.md#log-output)).
   Each line carries `run_id`, `item_id`, `workspace`, `stage` and `src`.

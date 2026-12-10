@@ -144,6 +144,9 @@ type Worker struct {
 	pausedRuns map[string]bool
 	// lastSweep: when finished items' worktrees were last cleaned up.
 	lastSweep time.Time
+	// nextOutcomeClaim: when the idle worker next asks for outcome checks
+	// (outcomechecks.go).
+	nextOutcomeClaim time.Time
 	// phases: what each running implement run is doing past its first turn
 	// (run id → phase), sent with every heartbeat.
 	phases sync.Map
@@ -306,6 +309,7 @@ func (w *Worker) Loop(ctx context.Context) error {
 			} else {
 				w.maybeRefreshConfig(ctx)
 				w.maybeSweep(ctx)
+				w.maybeCheckOutcomes(ctx)
 				w.maybeIndex(ctx)
 			}
 			if !sleepCtx(ctx, w.cfg.PollEvery) {

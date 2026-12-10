@@ -584,8 +584,9 @@ file.
   summary` for the short form, `--format html` or `json` for another
   format, `--out report.md` for a file.
 - It works in any state of the item.
-- A done or discarded item is deleted once it is older than the server's
-  retention, so take the report before then. Another system can fetch it
+- A done or discarded item is deleted `cleanup.items_days` after it closed
+  (400 days by default), and its run logs after `cleanup.run_logs_days`
+  (120), so take the report before then. Another system can fetch it
   from `GET /api/inbox/{id}/report` when the item closes: see
   [Keep the item's report](external-systems.md#keep-the-items-report).
 
@@ -715,11 +716,17 @@ the item report has them per run and in total.
 
 Your decisions at each gate are in the audit log, and each item's
 `status_since` says how long it has waited at its gate. After you sign an
-item off, the worker that implemented it watches its pull request and
-records what became of it: merged (with the merge commit), closed without
-merging, or still open 30 days later (`GET /api/inbox/{id}/outcome`). The
-item preview shows it as the Merge step after your sign-off, the done list
-as a badge, and the item report in where the item stands.
+item off, skopos follows its pull request and records what became of it:
+merged (with the merge commit), closed without merging, or still open 30
+days later (`GET /api/inbox/{id}/outcome`). Any idle worker of the
+workspace with a push token looks the pull request up for the server,
+hourly in the first week and daily after that, so it doesn't matter which
+worker implemented the item. When the pull request's last commit is not
+the one you signed off, the record says commits were added after your
+sign-off. The item preview shows the outcome as the Merge step after your
+sign-off (with when it was last looked up, or why it can't be), the done
+list as a badge, and the item report in where the item stands. Systems
+subscribed to `item.outcome` hear when it is recorded.
 
 ## Troubleshooting
 

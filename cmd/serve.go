@@ -185,6 +185,20 @@ func serveCmd() *cli.Command {
 				ConfigPath:   []string{"cleanup.retention_days"},
 				EnvVars:      []string{"CLEANUP_RETENTION_DAYS"},
 			},
+			&cli.IntFlag{
+				Name:         "cleanup-items-days",
+				DefaultValue: cleanup.DefaultItemsDays,
+				Usage:        "Days a done or discarded item, with its plan, is kept after it closed (0 keeps them)",
+				ConfigPath:   []string{"cleanup.items_days"},
+				EnvVars:      []string{"CLEANUP_ITEMS_DAYS"},
+			},
+			&cli.IntFlag{
+				Name:         "cleanup-run-logs-days",
+				DefaultValue: cleanup.DefaultRunLogsDays,
+				Usage:        "Days the logs of an item's runs are kept after the item closed (0 keeps them; an open item's run logs are always kept)",
+				ConfigPath:   []string{"cleanup.run_logs_days"},
+				EnvVars:      []string{"CLEANUP_RUN_LOGS_DAYS"},
+			},
 			&cli.StringFlag{
 				Name:       "integrations-key",
 				Usage:      "The server's secret key: it encrypts the secrets skopos stores (webhook secrets, MCP server credentials). Without it webhooks are off and no secret can be stored. Change it only by rotating (see --integrations-previous-key)",
@@ -429,8 +443,11 @@ func serveCmd() *cli.Command {
 			retentionDays := cmd.GetInt("cleanup-retention-days")
 			if retentionDays > 0 {
 				cleanupRetention := time.Duration(retentionDays) * 24 * time.Hour
-				cleanup.NewCleaner(sqlDB, cleanupRetention, log, hub).Start(ctx)
+				cleanup.NewCleaner(sqlDB, cleanupRetention, log, hub).
+					SetRecordAges(days(cmd.GetInt("cleanup-items-days")), days(cmd.GetInt("cleanup-run-logs-days"))).
+					Start(ctx)
 			}
+			go cleanup.LogSizes(ctx, sqlDB, log)
 
 			// Server-side indexing upkeep: poll registered git_url
 			// workspaces, and daily remove index content no branch

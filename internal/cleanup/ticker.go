@@ -17,19 +17,34 @@ import (
 type Cleaner struct {
 	db        *sql.DB
 	retention time.Duration
-	interval  time.Duration
-	log       logger.Logger
-	hub       *events.Hub
+	// itemsAge, runLogsAge: how long after an item closed it (with its
+	// plan) and its runs' logs are kept; 0 = kept (record.go).
+	itemsAge   time.Duration
+	runLogsAge time.Duration
+	interval   time.Duration
+	log        logger.Logger
+	hub        *events.Hub
 }
 
+// NewCleaner deletes what is past retention; items and run logs too until
+// SetRecordAges gives them ages of their own.
 func NewCleaner(db *sql.DB, retention time.Duration, log logger.Logger, hub *events.Hub) *Cleaner {
 	return &Cleaner{
-		db:        db,
-		retention: retention,
-		interval:  10 * time.Minute,
-		log:       log,
-		hub:       hub,
+		db:         db,
+		retention:  retention,
+		itemsAge:   retention,
+		runLogsAge: retention,
+		interval:   10 * time.Minute,
+		log:        log,
+		hub:        hub,
 	}
+}
+
+// SetRecordAges sets how long after an item closed the item (with its
+// plan) and its runs' logs are kept; 0 keeps them.
+func (c *Cleaner) SetRecordAges(items, runLogs time.Duration) *Cleaner {
+	c.itemsAge, c.runLogsAge = items, runLogs
+	return c
 }
 
 func (c *Cleaner) Start(ctx context.Context) {
@@ -104,21 +119,31 @@ func (c *Cleaner) clean(ctx context.Context) error {
 	}
 	bbDeleted, _ := blackboardResult.RowsAffected()
 
-	plansResult, err := c.db.ExecContext(ctx, `DELETE FROM plans WHERE status IN ('completed', 'archived') AND updated_at < ?`, cutoffStr)
+	// A plan an item links goes with its item (below), never as an old
+	// completed plan.
+	plansResult, err := c.db.ExecContext(ctx, `DELETE FROM plans WHERE status IN ('completed', 'archived') AND updated_at < ?
+		AND NOT EXISTS (SELECT 1 FROM inbox_items WHERE inbox_items.plan_id = plans.id)`, cutoffStr)
 	if err != nil {
 		return fmt.Errorf("deleting old completed plans: %w", err)
 	}
 	plansDeleted, _ := plansResult.RowsAffected()
 
-	inboxResult, err := c.db.ExecContext(ctx, `DELETE FROM inbox_items WHERE status IN ('discarded', 'done') AND updated_at < ?`, cutoffStr)
-	if err != nil {
-		return fmt.Errorf("deleting old inbox items: %w", err)
+	now := time.Now().UTC()
+	var inboxDeleted int64
+	if c.itemsAge > 0 {
+		var itemPlans int64
+		inboxDeleted, itemPlans, err = c.deleteClosedItems(ctx, now.Add(-c.itemsAge), now)
+		plansDeleted += itemPlans
+		if err != nil {
+			return fmt.Errorf("deleting closed items: %w", err)
+		}
 	}
-	inboxDeleted, _ := inboxResult.RowsAffected()
 
-	// Run logs (gzipped batches, Unix ms) past the retention.
-	if _, err := c.db.ExecContext(ctx, `DELETE FROM run_logs WHERE created_ms < ?`, cutoff.UnixMilli()); err != nil {
-		return fmt.Errorf("deleting old run logs: %w", err)
+	// Run logs (gzipped batches), by when their item closed.
+	if c.runLogsAge > 0 {
+		if _, err := c.deleteRunLogs(ctx, now.Add(-c.runLogsAge)); err != nil {
+			return err
+		}
 	}
 
 	// Run tokens that ended before the retention (hashes of credentials

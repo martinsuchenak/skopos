@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/integrations"
 )
 
 // Outcome is what became of an item's branch after sign-off, as the worker
@@ -16,10 +17,14 @@ import (
 // still open when it stopped watching. Recorded for later rules and
 // analyses; nothing decides on it.
 type Outcome struct {
-	ItemID     string     `json:"item_id"`
-	State      string     `json:"state"` // merged | closed | open
-	PRURL      string     `json:"pr_url,omitempty"`
-	MergeSHA   string     `json:"merge_sha,omitempty"`
+	ItemID   string `json:"item_id"`
+	State    string `json:"state"` // merged | closed | open
+	PRURL    string `json:"pr_url,omitempty"`
+	MergeSHA string `json:"merge_sha,omitempty"`
+	// HeadSHA: the pull request's head when it was merged or closed. Set
+	// apart from the head the person signed off, it says commits were
+	// added after the sign-off.
+	HeadSHA    string     `json:"head_sha,omitempty"`
 	MergedAt   *time.Time `json:"merged_at,omitempty"`
 	ClosedAt   *time.Time `json:"closed_at,omitempty"`
 	ReportedAt time.Time  `json:"reported_at"`
@@ -31,6 +36,7 @@ type BranchOutcome struct {
 	State    string     `json:"state"`
 	PRURL    string     `json:"pr_url,omitempty"`
 	MergeSHA string     `json:"merge_sha,omitempty"`
+	HeadSHA  string     `json:"head_sha,omitempty"`
 	MergedAt *time.Time `json:"merged_at,omitempty"`
 	ClosedAt *time.Time `json:"closed_at,omitempty"`
 }
@@ -47,6 +53,7 @@ type OutcomeInput struct {
 	State    string     `json:"state"`
 	PRURL    string     `json:"pr_url"`
 	MergeSHA string     `json:"merge_sha"`
+	HeadSHA  string     `json:"head_sha"`
 	MergedAt *time.Time `json:"merged_at"`
 	ClosedAt *time.Time `json:"closed_at"`
 	// Reporter names the worker (its id), for the record.
@@ -69,7 +76,7 @@ func (s *Service) RecordOutcome(ctx context.Context, itemID string, in OutcomeIn
 	default:
 		return nil, fmt.Errorf("%w: state must be merged, closed or open", ErrInvalidInput)
 	}
-	in.PRURL, in.MergeSHA, in.Reporter = clipOutcome(in.PRURL, 500), clipOutcome(in.MergeSHA, 64), clipOutcome(in.Reporter, 200)
+	in.PRURL, in.MergeSHA, in.HeadSHA, in.Reporter = clipOutcome(in.PRURL, 500), clipOutcome(in.MergeSHA, 64), clipOutcome(in.HeadSHA, 64), clipOutcome(in.Reporter, 200)
 	ws, err := s.store.ItemWorkspace(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -78,7 +85,7 @@ func (s *Service) RecordOutcome(ctx context.Context, itemID string, in OutcomeIn
 	if err != nil {
 		return nil, err
 	}
-	out := Outcome{ItemID: itemID, State: in.State, PRURL: in.PRURL, MergeSHA: in.MergeSHA, MergedAt: in.MergedAt, ClosedAt: in.ClosedAt, ReportedAt: time.Now().UTC(), ReportedBy: in.Reporter}
+	out := Outcome{ItemID: itemID, State: in.State, PRURL: in.PRURL, MergeSHA: in.MergeSHA, HeadSHA: in.HeadSHA, MergedAt: in.MergedAt, ClosedAt: in.ClosedAt, ReportedAt: time.Now().UTC(), ReportedBy: in.Reporter}
 	if err := s.store.PutOutcome(ctx, ws, out); err != nil {
 		return nil, err
 	}
@@ -88,6 +95,10 @@ func (s *Service) RecordOutcome(ctx context.Context, itemID string, in OutcomeIn
 			note += ": " + out.PRURL
 		}
 		s.auditItem(ctx, itemID, "inbox.outcome", "worker", note, in.Reporter)
+		if s.events != nil {
+			_ = s.events.Emit(ctx, s.store.EventDB(), integrations.Event{Type: integrations.TypeItemOutcome, ItemID: itemID,
+				Data: map[string]any{"state": out.State, "pr_url": out.PRURL}})
+		}
 	}
 	return &out, nil
 }
@@ -118,12 +129,12 @@ func msPtr(t *time.Time) any {
 // PutOutcome implements Store.PutOutcome.
 func (s *Storage) PutOutcome(ctx context.Context, workspaceID string, o Outcome) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO item_outcomes (item_id, workspace_id, state, pr_url, merge_sha, merged_ms, closed_ms, reported_ms, reported_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO item_outcomes (item_id, workspace_id, state, pr_url, merge_sha, head_sha, merged_ms, closed_ms, reported_ms, reported_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (item_id) DO UPDATE SET workspace_id = excluded.workspace_id, state = excluded.state, pr_url = excluded.pr_url,
-			merge_sha = excluded.merge_sha, merged_ms = excluded.merged_ms, closed_ms = excluded.closed_ms,
+			merge_sha = excluded.merge_sha, head_sha = excluded.head_sha, merged_ms = excluded.merged_ms, closed_ms = excluded.closed_ms,
 			reported_ms = excluded.reported_ms, reported_by = excluded.reported_by`,
-		o.ItemID, workspaceID, o.State, o.PRURL, o.MergeSHA, msPtr(o.MergedAt), msPtr(o.ClosedAt), o.ReportedAt.UnixMilli(), o.ReportedBy)
+		o.ItemID, workspaceID, o.State, o.PRURL, o.MergeSHA, o.HeadSHA, msPtr(o.MergedAt), msPtr(o.ClosedAt), o.ReportedAt.UnixMilli(), o.ReportedBy)
 	if err != nil {
 		return fmt.Errorf("recording the item's outcome: %w", err)
 	}
@@ -135,8 +146,8 @@ func (s *Storage) GetOutcome(ctx context.Context, itemID string) (*Outcome, erro
 	var o Outcome
 	var merged, closed sql.NullInt64
 	var reported int64
-	err := s.db.QueryRowContext(ctx, `SELECT item_id, state, pr_url, merge_sha, merged_ms, closed_ms, reported_ms, reported_by FROM item_outcomes WHERE item_id = ?`, itemID).
-		Scan(&o.ItemID, &o.State, &o.PRURL, &o.MergeSHA, &merged, &closed, &reported, &o.ReportedBy)
+	err := s.db.QueryRowContext(ctx, `SELECT item_id, state, pr_url, merge_sha, head_sha, merged_ms, closed_ms, reported_ms, reported_by FROM item_outcomes WHERE item_id = ?`, itemID).
+		Scan(&o.ItemID, &o.State, &o.PRURL, &o.MergeSHA, &o.HeadSHA, &merged, &closed, &reported, &o.ReportedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

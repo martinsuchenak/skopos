@@ -42,6 +42,20 @@ func (s *noopInboxStore) PutBranchTip(context.Context, string, string, *inbox.Br
 func (s *noopInboxStore) GetOutcome(context.Context, string) (*inbox.Outcome, error) {
 	return nil, nil
 }
+func (s *noopInboxStore) ClaimOutcomeChecks(context.Context, []string, string, string, time.Time, int) ([]inbox.OutcomeCheck, error) {
+	return nil, nil
+}
+func (s *noopInboxStore) OutcomeCheckHeld(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+func (s *noopInboxStore) RescheduleOutcomeCheck(context.Context, string, time.Time, time.Time) error {
+	return nil
+}
+func (s *noopInboxStore) FailOutcomeCheck(context.Context, string, string, time.Time, int, bool) error {
+	return nil
+}
+func (s *noopInboxStore) DropOutcomeCheck(context.Context, string) error { return nil }
+func (s *noopInboxStore) ItemPRURL(context.Context, string) string       { return "" }
 func (s *noopInboxStore) SetAutoApprove(context.Context, string, string, time.Time) error {
 	return nil
 }

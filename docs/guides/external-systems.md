@@ -152,6 +152,7 @@ The receiver:
 | `review.finished` | a review or second opinion reported (`passed`, `blocking`, `nits`) |
 | `pr.opened` | an implement run opened or reused a pull request (`url`) |
 | `item.closed` | done or discarded (`outcome`: `done`, `discarded`, or `nothing_to_do` with a `reason` when the planner found nothing to do) |
+| `item.outcome` | what became of a signed-off item's pull request was recorded (`state`: `merged`, `closed`, or `open` 30 days after sign-off; `pr_url`) |
 | `run.started` / `run.finished` | a run started / reported (only when named) |
 
 ### Failures and retries
@@ -413,9 +414,10 @@ the order things happened:
   outcome says where the item stands.
 
 Skopos builds the report from the item's records when it is asked for and
-stores it nowhere. The server deletes a done or discarded item once it is
-older than the retention (`cleanup.retention_days`), and from then on
-there is no report of it. A system that keeps reports fetches one when it
+stores it nowhere. The server deletes a done or discarded item
+`cleanup.items_days` after it closed (400 by default), and from then on
+there is no report of it; the logs of its runs go after
+`cleanup.run_logs_days` (120). A system that keeps reports fetches one when it
 receives `item.closed`:
 
 ```sh

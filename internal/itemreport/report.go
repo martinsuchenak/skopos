@@ -973,7 +973,7 @@ func outcome(r *Report) []string {
 		}
 		out = append(out, line+".")
 	}
-	if line := mergeLine(r.Item.Merge); line != "" {
+	if line := mergeLine(r.Item.Merge, r.Item.HeadSHA); line != "" {
 		out = append(out, line)
 	}
 	if line := findingCounts(r.Findings); line != "" {
@@ -1007,9 +1007,15 @@ func outcome(r *Report) []string {
 }
 
 // mergeLine says what became of the branch's pull request after sign-off.
-func mergeLine(o *inbox.BranchOutcome) string {
+func mergeLine(o *inbox.BranchOutcome, signed string) string {
 	if o == nil {
 		return ""
+	}
+	// The pull request's head at merge or close, when it is not the
+	// commit the sign-off names: someone added commits afterwards.
+	after := ""
+	if o.HeadSHA != "" && signed != "" && o.HeadSHA != signed {
+		after = ", with commits added after the sign-off (its head was " + short(o.HeadSHA) + ")"
 	}
 	switch o.State {
 	case inbox.OutcomeMerged:
@@ -1020,13 +1026,13 @@ func mergeLine(o *inbox.BranchOutcome) string {
 		if o.MergeSHA != "" {
 			line += " (merge commit " + short(o.MergeSHA) + ")"
 		}
-		return line + "."
+		return line + after + "."
 	case inbox.OutcomeClosed:
 		line := "The pull request was closed without merging"
 		if o.ClosedAt != nil {
 			line += " on " + day(*o.ClosedAt)
 		}
-		return line + "."
+		return line + after + "."
 	case inbox.OutcomeOpen:
 		return "The pull request was still open 30 days after sign-off."
 	}

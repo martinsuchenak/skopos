@@ -4,6 +4,38 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The server hands out the look-ups of signed-off pull requests.** Any
+  idle worker of the workspace with a push token looks a pull request up
+  and reports what became of it, whichever worker implemented the item.
+  Before, only the implementing worker followed it, from a file in its
+  state folder, and an outcome was lost when that file was. Items already
+  signed off without an outcome are looked up too. A pull request is
+  looked up hourly in the first week and daily after that, for 30 days.
+  A look-up that keeps failing shows its reason on the item's Merge step,
+  and is no longer tried once the 30 days are over.
+- **The outcome says when commits were added after the sign-off:** the
+  pull request's last commit is recorded, and the item report and the
+  Merge step say when it is not the commit you signed off.
+
+- **Items and run logs are kept longer, by their own settings.** A done or
+  discarded item, with its plan, is deleted `cleanup.items_days` (400) after
+  it closed, and the logs of its runs `cleanup.run_logs_days` (120) after
+  that close; before, both went with `cleanup.retention_days` (30), counted
+  from the last change. An open item keeps its run logs however old they
+  are, and a signed-off item whose pull request has no outcome yet is kept
+  until it can't be looked up any more. A plan an item links is deleted only
+  with its item. The deletes go in batches. Set both to 30 to keep what
+  you had. `serve` logs the size of run logs and items at start.
+
+### Added
+
+- **`item.outcome` event** for webhooks and the event feed, when what
+  became of an item's pull request is recorded.
+
 ## [0.52.0] — 2026-11-30
 
 ### Changed
