@@ -51,7 +51,7 @@ func pipelineCmd(kind string) *cli.Command {
 					&cli.StringFlag{Name: "second-opinion", Usage: "Default runner for second opinions (none to clear)"},
 					&cli.StringFlag{Name: "code-index", Usage: "Workspaces: on = idle workers keep the code index fresh, off = they don't"},
 					&cli.StringFlag{Name: "needs-stages", Usage: "Stages in which an item's needed labels bind its runs to a labelled worker: plan, implement, review, qa (comma-separated); all = every stage, which is the default"},
-					&cli.StringFlag{Name: "watch", Usage: "The watcher (an agent reads a closed item's record and proposes changes): close = when an item closes, off, or none = not set here (a workspace then takes its group's)"},
+					&cli.StringFlag{Name: "watch", Usage: "The watcher (an agent reads a closed item's record and proposes changes): close = when an item closes, close,outcome = also when its pull request's outcome differs from the sign-off, off, or none = not set here (a workspace then takes its group's)"},
 					&cli.StringFlag{Name: "watch-runner", Usage: "Runner the watcher uses (empty: the first review runner)"},
 					&cli.Float64Flag{Name: "watch-budget", Usage: "Dollars a day the automatic watches of a workspace may cost (default 5)"},
 				),

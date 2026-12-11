@@ -28,6 +28,13 @@ Three questions, each answered with a proposal or with nothing:
    stage that ran long.
 3. Was the result right? A discarded item: why was the work thrown away?
 
+When `watch_record` lists `earlier_watches`, this item was watched before and you are here for
+what came after: most often its pull request's outcome — closed without merging, still open a
+month after sign-off, or merged with commits added after the sign-off. Say what the outcome adds
+(why the work was not taken as signed off, what the later commits changed) and do not repeat
+what an earlier watch observed or proposed; name an earlier proposal in `same_as` when yours
+says the same.
+
 Friction that was the item's own (a real unknown, a change of mind) is an observation, not a
 proposal. Propose only what would have helped, and say what would have been different.
 

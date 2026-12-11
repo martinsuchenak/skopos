@@ -63,6 +63,10 @@
                 <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 00.75 2.25m2.25-8.25h13.5"/></svg>
                 Workers
             </button>
+            <button type="button" @click="switchView('watcher')" class="nav-item" :aria-current="activeView === 'watcher' ? 'page' : null">
+                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                Watcher
+            </button>
             <button type="button" @click="switchView('webhooks')" class="nav-item" data-role="approver" style="display: none" :aria-current="activeView === 'webhooks' ? 'page' : null">
                 <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></svg>
                 Webhooks
@@ -855,6 +859,129 @@
             </section>
 
             <!-- ===================== API KEYS ===================== -->
+            <!-- Watcher: what the watcher proposed across a workspace's
+                 items (a proposal repeated on later items is one group),
+                 how its proposals fared, and the months it is meant to move. -->
+            <section x-show="activeView === 'watcher'" x-cloak aria-labelledby="watcher-title">
+                <div class="mb-6 flex flex-wrap items-start justify-between gap-3">
+                    <div class="max-w-2xl">
+                        <h2 id="watcher-title" class="sr-only">Watcher proposals</h2>
+                        <p class="text-sm text-zinc-400">An agent reads each closed item's record and proposes changes for the next items. Nothing changes until you accept a proposal. Turn it on in a workspace's settings (Options).</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <select x-show="!activeWorkspace" :value="watcherWorkspace()" @change="setWatcherWorkspace($event.target.value)" class="fld-sm max-w-xs" aria-label="Workspace">
+                            <template x-for="o in workspaceOptions()" :key="o.id"><option :value="o.id" x-text="o.label"></option></template>
+                        </select>
+                        <select :value="watcher.state" @change="setWatcherState($event.target.value)" class="fld-sm" aria-label="Which proposals">
+                            <option value="open">Open</option>
+                            <option value="accepted">Accepted</option>
+                            <option value="dismissed">Dismissed</option>
+                            <option value="">All</option>
+                        </select>
+                        <button type="button" @click="fetchWatcher()" class="btn btn-sm btn-ghost">Refresh</button>
+                    </div>
+                </div>
+                <p x-show="!watcherWorkspace()" class="empty-state">No workspace to show.</p>
+                <dl x-show="watcher.stats" class="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Watches</dt><dd class="text-lg" x-text="watcher.stats ? watcher.stats.watches : 0"></dd></div>
+                    <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Cost</dt><dd class="text-lg" x-text="money(watcher.stats ? watcher.stats.cost_usd : 0)"></dd></div>
+                    <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Open</dt><dd class="text-lg" x-text="watcherCount('open')"></dd></div>
+                    <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Accepted</dt><dd class="text-lg" x-text="watcherCount('accepted')"></dd></div>
+                    <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Dismissed</dt><dd class="text-lg" x-text="watcherCount('dismissed')"></dd></div>
+                </dl>
+                <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Proposals</h3>
+                <p x-show="watcher.loading && watcher.proposals.length === 0" class="empty-state" role="status">Loading…</p>
+                <p x-show="!watcher.loading && watcherWorkspace() && watcherGroups().length === 0" class="empty-state">No proposals here.</p>
+                <ul class="space-y-3" x-show="watcherGroups().length > 0" aria-label="Proposals">
+                    <template x-for="g in watcherGroups()" :key="g.key">
+                        <li class="card p-4 text-sm">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="badge tone-accent" x-text="g.head.target"></span>
+                                <span class="font-medium text-zinc-100" x-text="g.head.name"></span>
+                                <span class="badge" :class="toneOf('status', g.head.state === 'open' ? 'queued' : (g.head.state === 'accepted' ? 'succeeded' : 'cancelled'))" x-text="g.head.state"></span>
+                                <span x-show="g.count > 1" class="badge tone-warn" x-text="'proposed ' + g.count + '× on ' + g.items.length + ' items'"></span>
+                                <time class="ml-auto text-xs text-zinc-500" :datetime="g.head.created_at" :title="timeFull(g.head.created_at)" x-text="timeWhen(g.head.created_at)"></time>
+                            </div>
+                            <pre class="mt-2 whitespace-pre-wrap font-sans text-zinc-300" x-text="g.head.change"></pre>
+                            <p x-show="g.head.why" class="mt-1 text-xs text-zinc-400" x-text="'Why: ' + g.head.why"></p>
+                            <p x-show="g.head.decision" class="mt-1 text-xs text-zinc-500" x-text="watchDecisionText(g.head)"></p>
+                            <div class="mt-2 flex flex-wrap items-center gap-1 text-xs">
+                                <span class="text-zinc-500">Items:</span>
+                                <template x-for="it in g.items" :key="it.id">
+                                    <button type="button" @click="openWatchItem(it.id)" class="btn btn-ghost btn-xs max-w-64 truncate" :title="it.title" :aria-label="'Open item ' + it.title" x-text="it.title"></button>
+                                </template>
+                            </div>
+                            <div x-show="g.head.state === 'open' && canApprove()" class="mt-2 flex flex-wrap items-center gap-2">
+                                <input type="text" :value="watchNote(g.head.id)" @input="setWatchNote(g.head.id, $event.target.value)" class="fld-sm min-w-48 flex-1" autocomplete="off" placeholder="Note (optional)" :aria-label="'Note on the proposal ' + g.head.name">
+                                <button type="button" @click="acceptProposal(g.head)" :disabled="watchBusy" class="btn btn-sm" :aria-label="'Accept the proposal ' + g.head.name">Accept</button>
+                                <button type="button" @click="dismissProposal(g.head)" :disabled="watchBusy" class="btn btn-sm btn-ghost" :aria-label="'Dismiss the proposal ' + g.head.name">Dismiss</button>
+                                <p class="w-full text-xs text-zinc-500" x-text="watchTargetHint(g.head)"></p>
+                            </div>
+                        </li>
+                    </template>
+                </ul>
+                <div x-show="watcher.stats && watcher.stats.recurrence.length > 0" class="mt-8">
+                    <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Did it come back?</h3>
+                    <p class="mb-2 text-xs text-zinc-500">Accepted proposals, and how often the watcher proposed the same again after you accepted it.</p>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="text-zinc-500"><tr><th class="py-1 pr-3 font-medium">Proposal</th><th class="py-1 pr-3 font-medium">Accepted</th><th class="py-1 pr-3 font-medium">Again after</th></tr></thead>
+                            <tbody>
+                                <template x-for="r in (watcher.stats ? watcher.stats.recurrence : [])" :key="r.proposal_id">
+                                    <tr class="border-t border-zinc-800">
+                                        <td class="py-1 pr-3"><span class="badge tone-accent" x-text="r.target"></span> <span x-text="r.name"></span></td>
+                                        <td class="py-1 pr-3 text-zinc-400" x-text="timeWhen(r.accepted_at)"></td>
+                                        <td class="py-1 pr-3" :class="r.after > 0 ? 'text-amber-300' : 'text-emerald-300'" x-text="r.after > 0 ? r.after + '×' : 'not since'"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div x-show="watcher.stats && watcher.stats.acceptance.length > 0" class="mt-8">
+                    <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">By target and runner</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="text-zinc-500"><tr><th class="py-1 pr-3 font-medium">Target</th><th class="py-1 pr-3 font-medium">Runner</th><th class="py-1 pr-3 font-medium">Accepted</th><th class="py-1 pr-3 font-medium">Dismissed</th><th class="py-1 pr-3 font-medium">Open</th></tr></thead>
+                            <tbody>
+                                <template x-for="a in (watcher.stats ? watcher.stats.acceptance : [])" :key="a.target + '|' + a.runner">
+                                    <tr class="border-t border-zinc-800">
+                                        <td class="py-1 pr-3" x-text="a.target"></td>
+                                        <td class="py-1 pr-3 font-mono text-zinc-400" x-text="a.runner || '—'"></td>
+                                        <td class="py-1 pr-3" x-text="a.accepted"></td>
+                                        <td class="py-1 pr-3" x-text="a.dismissed"></td>
+                                        <td class="py-1 pr-3" x-text="a.open"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div x-show="watcher.months.length > 0" class="mt-8">
+                    <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Closed items by month</h3>
+                    <p class="mb-2 text-xs text-zinc-500">Items that went through the pipeline, in the month they closed (UTC). Stops: a person resumed a stopped item. Cost: the pipeline's runs; the watcher's own cost beside it.</p>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="text-zinc-500"><tr><th class="py-1 pr-3 font-medium">Month</th><th class="py-1 pr-3 font-medium">Items</th><th class="py-1 pr-3 font-medium">Stops</th><th class="py-1 pr-3 font-medium">Changes asked</th><th class="py-1 pr-3 font-medium">Questions</th><th class="py-1 pr-3 font-medium">Failed runs</th><th class="py-1 pr-3 font-medium">Cost per item</th><th class="py-1 pr-3 font-medium">Watcher</th></tr></thead>
+                            <tbody>
+                                <template x-for="m in watcher.months" :key="m.month">
+                                    <tr class="border-t border-zinc-800">
+                                        <td class="py-1 pr-3 font-mono" x-text="m.month"></td>
+                                        <td class="py-1 pr-3" :title="m.done + ' done, ' + m.discarded + ' discarded'" x-text="m.items"></td>
+                                        <td class="py-1 pr-3" x-text="m.stops"></td>
+                                        <td class="py-1 pr-3" x-text="m.send_backs"></td>
+                                        <td class="py-1 pr-3" x-text="m.questions"></td>
+                                        <td class="py-1 pr-3" x-text="m.failed_runs"></td>
+                                        <td class="py-1 pr-3" :title="money(m.cost_usd) + ' in all'" x-text="money(m.cost_per_item)"></td>
+                                        <td class="py-1 pr-3 text-zinc-400" x-text="money(m.watch_cost_usd)"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
             <section x-show="activeView === 'keys'" x-cloak>
                 <div class="mb-6 flex flex-wrap items-start justify-between gap-3">
                     <p class="max-w-2xl text-sm text-zinc-400">
@@ -1287,13 +1414,14 @@
                     <fieldset aria-describedby="pipe-watch-hint">
                         <legend class="lbl">Watcher</legend>
                         <div class="flex flex-wrap items-center gap-2">
-                            <select id="pipe-watch-mode" x-model="pipe.watchMode" class="fld max-w-40" aria-label="When the watcher runs by itself">
+                            <select id="pipe-watch-mode" x-model="pipe.watchMode" class="fld max-w-xs" aria-label="When the watcher runs by itself">
                                 <option value="">Not set</option>
                                 <option value="off">Off</option>
                                 <option value="close">When an item closes</option>
+                                <option value="close,outcome">When it closes and when its outcome differs</option>
                             </select>
                             <input type="text" list="pipe-runners" x-model="pipe.watchRunner" x-show="pipe.watchMode" class="fld max-w-40" placeholder="review runner" autocomplete="off" aria-label="Runner the watcher uses (empty: the first review runner)" />
-                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode === 'close'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
+                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode === 'close' || pipe.watchMode === 'close,outcome'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
                         </div>
                         <p id="pipe-watch-hint" class="mt-1 text-xs text-zinc-500" x-text="pipeWatchHint()"></p>
                     </fieldset>

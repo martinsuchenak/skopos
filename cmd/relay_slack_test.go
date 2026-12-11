@@ -20,6 +20,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/plans"
 	"github.com/martinsuchenak/skopos/internal/qa"
 	"github.com/martinsuchenak/skopos/internal/runs"
+	"github.com/martinsuchenak/skopos/internal/watch"
 	_ "modernc.org/sqlite"
 )
 
@@ -1133,5 +1134,22 @@ func TestRelayTemplateCapture(t *testing.T) {
 	}
 	if !strings.Contains(slackHelp, "template <name>") {
 		t.Fatal("help names it")
+	}
+}
+
+// The watcher's weekly digest: one line per open proposal, agent text made
+// safe, the rest counted.
+func TestRelayWatchDigest(t *testing.T) {
+	_, _, _, fake, relay := relayStack(t)
+	entries := []watch.DigestEntry{{Target: "config", Name: "check_timeout", Change: "20m <!channel>", Count: 3, Items: 2}}
+	for i := 0; i < watch.MaxDigestEntries+1; i++ {
+		entries = append(entries, watch.DigestEntry{Target: "brief", Name: fmt.Sprintf("b%d", i), Change: "x"})
+	}
+	relay.WatchDigest(context.Background(), watch.Digest{WorkspaceID: "acme/demo", Entries: entries})
+	got := fake.last().text
+	for _, want := range []string{"`acme/demo`: 12 open proposals", "config `check_timeout`: 20m &lt;!channel&gt;", "_(proposed 3× on 2 items)_", "…and 2 more", "Watcher view"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("digest lacks %q:\n%s", want, got)
+		}
 	}
 }

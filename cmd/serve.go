@@ -824,7 +824,6 @@ func serveCmd() *cli.Command {
 				Questions: inboxService.SearchQuestions,
 			})
 			runsService.SetWatchRecorder(watch.Recorder{})
-			watchService.Start(ctx)
 			inboxHandler.SetReportHandler(reportHandler.Get)
 			inboxHandler.SetSummaryHandler(reportHandler.Summary)
 			runsHandler := runs.NewHandler(runsService)
@@ -832,6 +831,7 @@ func serveCmd() *cli.Command {
 			// What a schedule did, for the person (the Slack relay when one
 			// runs).
 			var scheduleNotifier schedules.Notifier
+			var watchDigest watch.DigestNotifier
 			// Slack relay: Socket Mode when tokens are configured; absent =
 			// disabled. The relay acts as the approver (user-id checked by the
 			// provider) with via=slack on every workflow action; outbound
@@ -875,6 +875,7 @@ func serveCmd() *cli.Command {
 				}}
 				notifySvc := notify.New(notify.NewSlack(botTok, appTok, userID, log), relay)
 				scheduleNotifier = relay
+				watchDigest = relay
 				relay.SetNotifier(notifySvc)
 				// Async: a Slack post (and the buffered replies it drains)
 				// must never ride a request goroutine (review M3).
@@ -924,6 +925,10 @@ func serveCmd() *cli.Command {
 				schedulesService.SetNotifier(scheduleNotifier)
 			}
 			schedulesService.Start(ctx)
+			if watchDigest != nil {
+				watchService.SetDigestNotifier(watchDigest)
+			}
+			watchService.Start(ctx)
 			routes.RegisterScheduleRoutes(apiMux, schedules.NewHandler(schedulesService, authn))
 			routes.RegisterWatchRoutes(apiMux, watch.NewHandler(watchService))
 			routes.RegisterCaptureRoutes(apiMux, captures.NewHandler(captures.NewService(sqlDB)))

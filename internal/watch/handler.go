@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
 	"github.com/martinsuchenak/skopos/internal/inbox"
@@ -71,6 +72,35 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest.RespondJSON(w, http.StatusOK, map[string]any{"proposals": ps})
+}
+
+// Stats handles GET /api/watch/stats?workspace_id=.
+func (h *Handler) Stats(w http.ResponseWriter, r *http.Request) {
+	st, err := h.service.Stats(r.Context(), r.URL.Query().Get("workspace_id"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, st)
+}
+
+// Baseline handles GET /api/watch/baseline?workspace_id=&months=.
+func (h *Handler) Baseline(w http.ResponseWriter, r *http.Request) {
+	months := 0
+	if v := r.URL.Query().Get("months"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			rest.RespondError(w, http.StatusBadRequest, "months must be a positive number")
+			return
+		}
+		months = n
+	}
+	ms, err := h.service.Baseline(r.Context(), r.URL.Query().Get("workspace_id"), months)
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"months": ms})
 }
 
 type decideRequest struct {

@@ -83,6 +83,7 @@ type Proposal struct {
 	ID          string    `json:"id,omitempty"`
 	WorkspaceID string    `json:"workspace_id,omitempty"`
 	ItemID      string    `json:"item_id,omitempty"`
+	ItemTitle   string    `json:"item_title,omitempty"`
 	RunID       string    `json:"run_id,omitempty"`
 	Target      string    `json:"target"`
 	Name        string    `json:"name"`
@@ -128,4 +129,6 @@ type ItemView struct {
 	// Skipped: why the automatic watch did not run ("" = it was not
 	// skipped).
 	Skipped string `json:"skipped,omitempty"`
+	// OutcomeSkipped: why the outcome's watch did not run.
+	OutcomeSkipped string `json:"outcome_skipped,omitempty"`
 }

@@ -520,6 +520,14 @@ pull request. A proposal changes nothing until you accept it.
     `--watch none` leaves it to the group). Only items that went through
     the pipeline and closed (done or discarded) in the last 24 hours are
     watched, one at a time per workspace.
+  - **At the outcome:** with "When it closes and when its outcome differs"
+    (`--watch close,outcome`), a done item is watched once more when its
+    pull request's outcome is not "merged as signed off": closed without
+    merging, still open 30 days after sign-off, or merged with commits
+    added after the sign-off. The watcher sees what the earlier watches of
+    the item said, and says what the outcome adds. Each outcome is watched
+    once (a later, different outcome is watched again), within the same
+    budget.
 - **Budget.** Automatic watches stop for the day (UTC) once that day's
   watches of the workspace have cost the budget (default $5). An item
   passed over for the budget is recorded as skipped once (audit
@@ -528,15 +536,32 @@ pull request. A proposal changes nothing until you accept it.
   review stage. A watch runs with the `review` profile in an empty folder.
   It reads the record through its own MCP tools (`watch_run_log`,
   `watch_history`, `watch_record`) and the item report, not the repository.
-- **Where you read it.** The **Watcher** section of a closed item's
-  preview has the newest watch's summary, its observations and each
-  proposal with **Accept** and **Dismiss** (approver; an optional note). The
-  API is `GET /api/inbox/{id}/watch` for the item and `GET
-  /api/watch/proposals?workspace_id=&state=open` for proposals across
-  items. Decisions are audited (`watch.accept`, `watch.dismiss`), as are
-  watches run by hand (`watch.run`).
-- **Settings.** The `watch` object of the pipeline settings: `mode` (`off`
-  or `close`), `runner`, `budget_usd`. A workspace's setting replaces its
+- **Where you read it.**
+  - **The item:** the **Watcher** section of a closed item's preview has
+    the newest watch's summary, its observations and each proposal with
+    **Accept** and **Dismiss** (approver; an optional note).
+  - **The workspace:** the dashboard's **Watcher** view lists the
+    workspace's proposals. A proposal made again on later items (the
+    watcher names the earlier one) is one entry, with the items behind it.
+    Deciding it decides its open copies too. The view also counts what
+    became of the proposals per target and runner, and shows whether an
+    accepted proposal was made again after you accepted it (it did not
+    fix the friction).
+  - **The months:** the same view has the workspace's closed items per
+    month: items, stops (a person resumed a stopped item), changes asked,
+    questions, failed runs, the pipeline's cost per item and what the
+    watcher cost. These are the numbers its proposals are meant to move.
+  - **Slack:** on Mondays (from 08:00 UTC) the relay posts each workspace's
+    open proposals, the most repeated first, once a week.
+  - **API:** `GET /api/inbox/{id}/watch` (the item), `GET
+    /api/watch/proposals?workspace_id=&state=open`, `GET
+    /api/watch/stats?workspace_id=` and `GET
+    /api/watch/baseline?workspace_id=&months=6`.
+
+  Decisions are audited (`watch.accept`, `watch.dismiss`), as are watches
+  run by hand (`watch.run`) and skipped (`watch.skipped`).
+- **Settings.** The `watch` object of the pipeline settings: `mode` (`off`,
+  `close` or `close,outcome`), `runner`, `budget_usd`. A workspace's setting replaces its
   group's as a whole. An item is not deleted by the cleanup while a watch
   of it is queued or running.
 

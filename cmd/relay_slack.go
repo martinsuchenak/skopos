@@ -23,6 +23,8 @@ import (
 	"github.com/martinsuchenak/skopos/internal/labels"
 	"github.com/martinsuchenak/skopos/internal/notify"
 	"github.com/martinsuchenak/skopos/internal/runs"
+	"github.com/martinsuchenak/skopos/internal/textcut"
+	"github.com/martinsuchenak/skopos/internal/watch"
 )
 
 // slackRelay is the Slack command relay. It adapts the approver's replies
@@ -1341,6 +1343,30 @@ func (r *slackRelay) ScheduleStarted(ctx context.Context, itemID, schedule strin
 		msg += "\nIts plan is approved automatically when the planner asks no question."
 	}
 	r.postInThread(ctx, itemID, msg)
+}
+
+// WatchDigest posts the week's open watcher proposals of a workspace: the
+// most repeated first, a line each.
+func (r *slackRelay) WatchDigest(ctx context.Context, d watch.Digest) {
+	var b strings.Builder
+	n := len(d.Entries)
+	fmt.Fprintf(&b, "👁 *Watcher* · `%s`: %d open proposal", d.WorkspaceID, n)
+	if n != 1 {
+		b.WriteString("s")
+	}
+	for i, e := range d.Entries {
+		if i == watch.MaxDigestEntries {
+			fmt.Fprintf(&b, "\n…and %d more", n-i)
+			break
+		}
+		name := strings.ReplaceAll(slackText(e.Name), "`", "'")
+		fmt.Fprintf(&b, "\n• %s `%s`: %s", e.Target, textcut.Truncate(name, 80), textcut.Truncate(slackText(e.Change), 160))
+		if e.Count > 1 {
+			fmt.Fprintf(&b, " _(proposed %d× on %d items)_", e.Count, e.Items)
+		}
+	}
+	b.WriteString("\nAccept or dismiss them in the dashboard's Watcher view.")
+	r.post(ctx, "", b.String())
 }
 
 // ScheduleNote posts what a schedule did when it started no item.

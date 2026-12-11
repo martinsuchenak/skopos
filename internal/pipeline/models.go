@@ -61,6 +61,10 @@ type Settings struct {
 const (
 	WatchOff   = "off"
 	WatchClose = "close"
+	// WatchOutcome: at close, and again when the pull request's outcome
+	// is not "merged as signed off" (closed unmerged, still open at 30
+	// days, commits added after sign-off).
+	WatchOutcome = "close,outcome"
 )
 
 // DefaultWatchBudgetUSD is what a workspace's automatic watches may cost a
@@ -71,7 +75,8 @@ const DefaultWatchBudgetUSD = 5.0
 // automatic ones may cost a day. A watch asked for by hand ignores the mode
 // and the budget.
 type WatchSettings struct {
-	// Mode: off | close (when the item closes: done or discarded).
+	// Mode: off | close (when the item closes: done or discarded) |
+	// close,outcome (and when its outcome differs from the sign-off).
 	Mode string `json:"mode" toml:"mode"`
 	// Runner: "" = the workspace's first review runner.
 	Runner string `json:"runner,omitempty" toml:"runner,omitempty"`
@@ -89,7 +94,13 @@ func (w *WatchSettings) Budget() float64 {
 }
 
 // On reports whether watches run by themselves at close.
-func (w *WatchSettings) On() bool { return w != nil && w.Mode == WatchClose }
+func (w *WatchSettings) On() bool {
+	return w != nil && (w.Mode == WatchClose || w.Mode == WatchOutcome)
+}
+
+// OnOutcome reports whether watches also run when the outcome differs from
+// the sign-off.
+func (w *WatchSettings) OnOutcome() bool { return w != nil && w.Mode == WatchOutcome }
 
 // Empty reports whether the document sets nothing.
 func (st Settings) Empty() bool {

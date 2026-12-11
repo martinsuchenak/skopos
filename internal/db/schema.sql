@@ -889,6 +889,25 @@ CREATE INDEX IF NOT EXISTS idx_watch_proposal_updates ON watch_proposal_updates(
 
 -- An automatic watch that did not run (budget spent, no runner): one row per
 -- item, so the sweep asks once and the item says why.
+-- The outcomes the watcher has handled: an outcome that differs from the
+-- sign-off is watched once per state and head (watch.Sweep), or skipped
+-- with the reason. One row per item, the newest outcome handled.
+CREATE TABLE IF NOT EXISTS watch_outcomes (
+    item_id      TEXT    PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    state        TEXT    NOT NULL,
+    head_sha     TEXT    NOT NULL DEFAULT '',
+    run_id       TEXT    NOT NULL DEFAULT '',
+    skipped      TEXT    NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL
+) STRICT;
+
+-- The watcher's weekly digest of open proposals: when it was last sent
+-- per workspace (watch.Service.maybeDigest).
+CREATE TABLE IF NOT EXISTS watch_digests (
+    workspace_id TEXT    PRIMARY KEY,
+    sent_ms      INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS watch_skips (
     item_id      TEXT    PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
     reason       TEXT    NOT NULL,

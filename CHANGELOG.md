@@ -19,8 +19,16 @@ versions follow [Semantic Versioning](https://semver.org/).
   (`POST /api/inbox/{id}/watch`), or by itself when an item closes, with
   the pipeline setting `watch` (Settings → Options, `skopos workspace|group
   pipeline set --watch close`). Automatic watches run one at a time per
-  workspace, within a daily budget (default $5). Proposals:
-  `GET /api/watch/proposals`.
+  workspace, within a daily budget (default $5). With `--watch
+  close,outcome` it watches again when the pull request's outcome differs
+  from the sign-off: closed unmerged, still open at 30 days, or merged with
+  later commits. The dashboard's **Watcher** view lists a workspace's
+  proposals, with a proposal made again on later items shown once. It
+  counts what became of them and whether an accepted one came back, and
+  shows the closed items per month: stops, changes asked, questions,
+  failed runs and cost per item. On Mondays the Slack relay posts each
+  workspace's open proposals. API: `/api/watch/proposals`,
+  `/api/watch/stats`, `/api/watch/baseline`.
 - **Capturing your corrections in hands-on sessions.** With capture on
   (`client.capture = true` or `SKOPOS_CAPTURE=1`), the Claude Code prompt
   hook sends each prompt you type, with the end of the agent's message it

@@ -251,13 +251,16 @@ func normalizeWatch(in *WatchSettings) (*WatchSettings, error) {
 	if in == nil {
 		return nil, nil
 	}
-	out := &WatchSettings{Mode: strings.ToLower(strings.TrimSpace(in.Mode)), Runner: strings.TrimSpace(in.Runner), BudgetUSD: in.BudgetUSD}
+	mode := strings.ReplaceAll(strings.ToLower(in.Mode), " ", "")
+	out := &WatchSettings{Mode: mode, Runner: strings.TrimSpace(in.Runner), BudgetUSD: in.BudgetUSD}
 	switch out.Mode {
 	case "":
 		out.Mode = WatchOff
-	case WatchOff, WatchClose:
+	case "outcome", "outcome,close":
+		out.Mode = WatchOutcome
+	case WatchOff, WatchClose, WatchOutcome:
 	default:
-		return nil, fmt.Errorf("%w: watch.mode must be off or close, not %q", ErrInvalidInput, in.Mode)
+		return nil, fmt.Errorf("%w: watch.mode must be off, close or close,outcome, not %q", ErrInvalidInput, in.Mode)
 	}
 	if out.Runner != "" && !reRunner.MatchString(out.Runner) {
 		return nil, fmt.Errorf("%w: watch.runner %q: letters, digits, '.', '_' or '-'", ErrInvalidInput, out.Runner)

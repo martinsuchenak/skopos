@@ -51,6 +51,8 @@ type Service struct {
 	now      func() time.Time
 	// Reads for the watch tools (tools.go).
 	reads Reads
+	// digest sends the weekly digest of open proposals (digest.go).
+	digest DigestNotifier
 }
 
 func NewService(db *sql.DB, items Items, q Queuer, settings Settings) *Service {
@@ -148,6 +150,7 @@ func (s *Service) ForItem(ctx context.Context, itemID string) (*ItemView, error)
 		return nil, err
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT reason FROM watch_skips WHERE item_id = ?`, item.ID).Scan(&v.Skipped)
+	_ = s.db.QueryRowContext(ctx, `SELECT skipped FROM watch_outcomes WHERE item_id = ?`, item.ID).Scan(&v.OutcomeSkipped)
 	return v, nil
 }
 
@@ -172,17 +175,22 @@ func (s *Service) observations(ctx context.Context, where string, args ...any) (
 	return out, rows.Err()
 }
 
+// maxRead bounds one read of proposals (the newest): a list, the stats, a
+// digest or a history search never reads a workspace's whole past.
+const maxRead = 2000
+
 // proposals reads proposals with their state (the newest update) and the
-// later proposals that repeat them.
+// later proposals that repeat them, newest first, at most maxRead.
 func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]Proposal, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.workspace_id, p.item_id, p.run_id, p.target, p.name, p.change, p.why, p.evidence, p.same_as, p.created_ms,
 			u.kind, u.actor, u.via, u.note, u.result, u.created_ms,
-			(SELECT group_concat(r.id) FROM watch_proposals r WHERE r.same_as = p.id)
+			(SELECT group_concat(r.id) FROM watch_proposals r WHERE r.same_as = p.id),
+			COALESCE((SELECT i.title FROM inbox_items i WHERE i.id = p.item_id), '')
 		FROM watch_proposals p
 		LEFT JOIN watch_proposal_updates u ON u.id = (
 			SELECT id FROM watch_proposal_updates WHERE proposal_id = p.id ORDER BY created_ms DESC, rowid DESC LIMIT 1)
-		`+where+` ORDER BY p.created_ms DESC, p.rowid DESC`, args...)
+		`+where+` ORDER BY p.created_ms DESC, p.rowid DESC LIMIT `+fmt.Sprint(maxRead), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +203,7 @@ func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]P
 		var uKind, uActor, uVia, uNote, uResult, repeats sql.NullString
 		var uMS sql.NullInt64
 		if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.ItemID, &p.RunID, &p.Target, &p.Name, &p.Change, &p.Why, &ev, &p.SameAs, &ms,
-			&uKind, &uActor, &uVia, &uNote, &uResult, &uMS, &repeats); err != nil {
+			&uKind, &uActor, &uVia, &uNote, &uResult, &uMS, &repeats, &p.ItemTitle); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(ev), &p.Evidence)
@@ -313,7 +321,13 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Prop
 			slog.Warn("watch: recording the item an accept opened", "proposal", p.ID, "item", result, "err", err)
 		}
 	}
+	// The same proposal made on other items (linked through same_as) is
+	// one decision: its open copies are decided with it.
+	copies := s.decideCopies(ctx, p, kind, actor, via)
 	notes := fmt.Sprintf("%s proposal on item %s: %s %s", kind, p.ItemID, p.Target, p.Name)
+	if copies > 0 {
+		notes += fmt.Sprintf("; with %d open copies on other items", copies)
+	}
 	if result != "" {
 		notes += "; became item " + result
 	}
@@ -326,6 +340,52 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Prop
 	}
 	s.record(ctx, audit.RecordInput{WorkspaceID: p.WorkspaceID, EntityType: "watch_proposal", EntityID: p.ID, Action: action, Via: via, Notes: notes})
 	return s.proposal(ctx, p.ID)
+}
+
+// decideCopies records the decision on the open proposals linked to p
+// through same_as (either way, the whole chain), and says how many.
+func (s *Service) decideCopies(ctx context.Context, p *Proposal, kind, actor, via string) int {
+	rows, err := s.db.QueryContext(ctx, `
+		WITH RECURSIVE up(id, same_as, depth) AS (
+			SELECT id, same_as, 0 FROM watch_proposals WHERE id = ?
+			UNION SELECT w.id, w.same_as, up.depth + 1 FROM watch_proposals w JOIN up ON w.id = up.same_as WHERE up.depth < 50
+		),
+		root AS (SELECT id FROM up ORDER BY depth DESC LIMIT 1),
+		down(id, depth) AS (
+			SELECT id, 0 FROM root
+			UNION SELECT w.id, down.depth + 1 FROM watch_proposals w JOIN down ON w.same_as = down.id WHERE down.depth < 50
+		)
+		SELECT w.id FROM down JOIN watch_proposals w ON w.id = down.id
+		WHERE w.id <> ? AND w.workspace_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM watch_proposal_updates u WHERE u.proposal_id = w.id)`, p.ID, p.ID, p.WorkspaceID)
+	if err != nil {
+		slog.Warn("watch: reading a proposal's copies", "proposal", p.ID, "err", err)
+		return 0
+	}
+	var copyIDs []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			copyIDs = append(copyIDs, id)
+		}
+	}
+	_ = rows.Close()
+	n := 0
+	for _, id := range copyIDs {
+		res, err := s.db.ExecContext(ctx, `
+			INSERT INTO watch_proposal_updates (id, proposal_id, kind, actor, via, note, result, created_ms)
+			SELECT ?, ?, ?, ?, ?, ?, '', ?
+			WHERE NOT EXISTS (SELECT 1 FROM watch_proposal_updates WHERE proposal_id = ?)`,
+			ids.New(), id, kind, actor, via, "with "+p.ID, s.now().UnixMilli(), id)
+		if err != nil {
+			slog.Warn("watch: deciding a proposal's copy", "proposal", id, "err", err)
+			continue
+		}
+		if k, _ := res.RowsAffected(); k > 0 {
+			n++
+		}
+	}
+	return n
 }
 
 func itemTitle(p *Proposal) string {

@@ -15,6 +15,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/dbtime"
 	"github.com/martinsuchenak/skopos/internal/ids"
 	"github.com/martinsuchenak/skopos/internal/inbox"
+	"github.com/martinsuchenak/skopos/internal/itemreport"
 	"github.com/martinsuchenak/skopos/internal/pipeline"
 	"github.com/martinsuchenak/skopos/internal/runs"
 	_ "modernc.org/sqlite"
@@ -387,5 +388,257 @@ func TestToolsAnswerOnlyAWatchRun(t *testing.T) {
 	}
 	if h, err := svc.History(watchCtx, "anything"); err != nil || h == nil {
 		t.Fatalf("history: %+v %v", h, err)
+	}
+}
+
+func setOutcome(t *testing.T, conn *sql.DB, item, ws, state, head string, at time.Time) {
+	t.Helper()
+	if _, err := conn.Exec(`INSERT INTO item_outcomes (item_id, workspace_id, state, head_sha, reported_ms) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (item_id) DO UPDATE SET state = excluded.state, head_sha = excluded.head_sha, reported_ms = excluded.reported_ms`,
+		item, ws, state, head, at.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSweepWatchesAnOutcomeThatDiffers(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn}
+	set := fakeSettings{
+		"both":  &pipeline.WatchSettings{Mode: pipeline.WatchOutcome},
+		"close": &pipeline.WatchSettings{Mode: pipeline.WatchClose},
+	}
+	svc := NewService(conn, &fakeItems{db: conn}, q, set)
+	for _, it := range []struct{ id, ws string }{{"merged-ok", "both"}, {"merged-late", "both"}, {"closed", "both"}, {"close-only", "close"}} {
+		addItem(t, conn, it.id, it.ws, "done")
+		if _, err := conn.Exec(`INSERT INTO runs (id, workspace_id, item_id, stage, status, head_sha, cost_usd, created_at, updated_at) VALUES (?, ?, ?, 'implement', 'succeeded', 'signed', 0, ?, ?)`,
+			"impl-"+it.id, it.ws, it.id, dbtime.Format(time.Now()), dbtime.Format(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		// The close watch ran already.
+		addRun(t, conn, "w-"+it.id, it.ws, it.id, runs.StageWatch, "succeeded", 0.1)
+	}
+	now := time.Now()
+	setOutcome(t, conn, "merged-ok", "both", "merged", "signed", now)
+	setOutcome(t, conn, "merged-late", "both", "merged", "later", now)
+	setOutcome(t, conn, "closed", "both", "closed", "", now)
+	setOutcome(t, conn, "close-only", "close", "closed", "", now)
+
+	if err := svc.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.queued) != 1 || q.queued[0].ItemID != "merged-late" {
+		t.Fatalf("the first outcome that differs, in a workspace watching outcomes: %+v", q.queued)
+	}
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded' WHERE stage = 'watch'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 2 || q.queued[1].ItemID != "closed" {
+		t.Fatalf("the next one: %+v %v", q.queued, err)
+	}
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded' WHERE stage = 'watch'`); err != nil {
+		t.Fatal(err)
+	}
+	// Handled outcomes are not taken again; a new state is.
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 2 {
+		t.Fatalf("handled outcomes again: %+v %v", q.queued, err)
+	}
+	setOutcome(t, conn, "closed", "both", "open", "", now.Add(time.Minute))
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 3 || q.queued[2].ItemID != "closed" {
+		t.Fatalf("a changed outcome: %+v %v", q.queued, err)
+	}
+}
+
+func TestStatsAndBaseline(t *testing.T) {
+	conn := testDB(t)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	addItem(t, conn, "it1", "ws", "done")
+	addItem(t, conn, "it2", "ws", "discarded")
+	addRun(t, conn, "impl1", "ws", "it1", "implement", "succeeded", 3)
+	addRun(t, conn, "impl2", "ws", "it2", "implement", "failed", 1)
+	addRun(t, conn, "w1", "ws", "it1", runs.StageWatch, "succeeded", 0.5)
+	if _, err := conn.Exec(`UPDATE runs SET runner = 'claude' WHERE id = 'w1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`UPDATE inbox_items SET status_since_ms = ?`, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"inbox.retry", "inbox.request_changes", "inbox.request_changes"} {
+		if _, err := conn.Exec(`INSERT INTO audit_log (id, workspace_id, entity_type, entity_id, action, actor, created_at) VALUES (?, 'ws', 'inbox_item', 'it1', ?, 'p', ?)`,
+			ids.New(), a, dbtime.Format(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{
+		{"target": "repository", "name": "AGENTS.md", "change": "a"},
+		{"target": "config", "name": "check_timeout", "change": "20m"},
+	}})
+	ctx := as(approver("ws"))
+	open, _ := svc.List(ctx, "ws", StateOpen)
+	var repo string
+	for _, p := range open {
+		if p.Target == TargetRepository {
+			repo = p.ID
+		}
+	}
+	if _, err := svc.Accept(ctx, repo, "", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	// Proposed again on a later item, after it was accepted.
+	addItem(t, conn, "it3", "ws", "done")
+	addRun(t, conn, "w3", "ws", "it3", runs.StageWatch, "running", 0)
+	if _, err := conn.Exec(`UPDATE runs SET runner = 'claude' WHERE id = 'w3'`); err != nil {
+		t.Fatal(err)
+	}
+	record(t, conn, &runs.Run{ID: "w3", WorkspaceID: "ws", ItemID: "it3", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{
+		{"target": "repository", "name": "AGENTS.md", "change": "a again", "same_as": repo},
+	}})
+
+	st, err := svc.Stats(ctx, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Watches != 1 || st.CostUSD != 0.5 {
+		t.Fatalf("watches and cost: %+v", st)
+	}
+	got := map[string]AcceptanceRow{}
+	for _, a := range st.Acceptance {
+		got[a.Target] = a
+	}
+	if got["repository"].Accepted != 1 || got["repository"].Open != 1 || got["config"].Open != 1 || got["config"].Runner != "claude" {
+		t.Fatalf("acceptance: %+v", st.Acceptance)
+	}
+	if len(st.Recurrence) != 1 || st.Recurrence[0].After != 1 || st.Recurrence[0].AfterItems[0] != "it3" {
+		t.Fatalf("recurrence: %+v", st.Recurrence)
+	}
+	if _, err := svc.Stats(as(approver("other")), "ws"); err == nil {
+		t.Fatal("another workspace's key reads the stats")
+	}
+
+	months, err := svc.Baseline(ctx, "ws", 0)
+	if err != nil || len(months) != 1 {
+		t.Fatalf("months: %+v %v", months, err)
+	}
+	m := months[0]
+	if m.Month != time.Now().UTC().Format("2006-01") || m.Items != 2 || m.Done != 1 || m.Discarded != 1 || m.Stops != 1 || m.SendBacks != 2 || m.FailedRuns != 1 || m.CostUSD != 4 || m.PerItem != 2 || m.WatchUSD != 0.5 {
+		t.Fatalf("the month: %+v", m)
+	}
+}
+
+func TestDecidingDecidesTheOpenCopies(t *testing.T) {
+	conn := testDB(t)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	addItem(t, conn, "it1", "ws", "done")
+	addItem(t, conn, "it2", "ws", "done")
+	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m"}}})
+	ctx := as(approver("ws"))
+	first, _ := svc.List(ctx, "ws", StateOpen)
+	record(t, conn, &runs.Run{ID: "w2", WorkspaceID: "ws", ItemID: "it2", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m", "same_as": first[0].ID}}})
+	all, _ := svc.List(ctx, "ws", StateOpen)
+	var later string
+	for _, p := range all {
+		if p.ID != first[0].ID {
+			later = p.ID
+		}
+	}
+	if _, err := svc.Dismiss(ctx, later, "", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ := svc.List(ctx, "ws", StateOpen); len(open) != 0 {
+		t.Fatalf("the earlier copy stays open: %+v", open)
+	}
+}
+
+type digests []Digest
+
+func (d *digests) WatchDigest(_ context.Context, g Digest) { *d = append(*d, g) }
+
+func TestDigestOnMondays(t *testing.T) {
+	conn := testDB(t)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	var sent digests
+	svc.SetDigestNotifier(&sent)
+	addItem(t, conn, "it1", "ws", "done")
+	addItem(t, conn, "it2", "ws", "done")
+	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{
+		{"target": "config", "name": "check_timeout", "change": "20m"}, {"target": "brief", "name": "security", "change": "x"},
+	}})
+	ctx := as(approver("ws"))
+	ps, _ := svc.List(ctx, "ws", StateOpen)
+	var timeout string
+	for _, p := range ps {
+		if p.Name == "check_timeout" {
+			timeout = p.ID
+		}
+	}
+	record(t, conn, &runs.Run{ID: "w2", WorkspaceID: "ws", ItemID: "it2", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m", "same_as": timeout}}})
+
+	sunday := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return sunday }
+	if err := svc.maybeDigest(context.Background()); err != nil || len(sent) != 0 {
+		t.Fatalf("not on a Sunday: %+v %v", sent, err)
+	}
+	monday := sunday.Add(24 * time.Hour)
+	svc.now = func() time.Time { return monday }
+	if err := svc.maybeDigest(context.Background()); err != nil || len(sent) != 1 {
+		t.Fatalf("Monday: %+v %v", sent, err)
+	}
+	if e := sent[0].Entries; len(e) != 2 || e[0].Name != "check_timeout" || e[0].Count != 2 || e[0].Items != 2 {
+		t.Fatalf("the most repeated first: %+v", e)
+	}
+	svc.now = func() time.Time { return monday.Add(time.Hour) }
+	if err := svc.maybeDigest(context.Background()); err != nil || len(sent) != 1 {
+		t.Fatalf("once a week: %+v %v", sent, err)
+	}
+}
+
+func TestRecordListsEarlierWatches(t *testing.T) {
+	conn := testDB(t)
+	addItem(t, conn, "it1", "ws", "done")
+	addRun(t, conn, "w1", "ws", "it1", runs.StageWatch, "succeeded", 0.1)
+	if _, err := conn.Exec(`UPDATE runs SET result_summary = 'first look' WHERE id = 'w1'`); err != nil {
+		t.Fatal(err)
+	}
+	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "first look", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m"}}})
+	addRun(t, conn, "w2", "ws", "it1", runs.StageWatch, "running", 0)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	svc.SetReads(Reads{Report: func(context.Context, string) (*itemreport.Report, error) { return &itemreport.Report{}, nil }})
+	v, err := svc.Record(as(&auth.Principal{Run: &auth.RunIdentity{ID: "w2", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.EarlierWatches) != 1 || v.EarlierWatches[0].Summary != "first look" || len(v.EarlierWatches[0].Proposals) != 1 {
+		t.Fatalf("earlier watches: %+v", v.EarlierWatches)
+	}
+}
+
+func TestRecurrenceIsOneRowPerGroup(t *testing.T) {
+	conn := testDB(t)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	for _, it := range []string{"it1", "it2", "it3"} {
+		addItem(t, conn, it, "ws", "done")
+	}
+	ctx := as(approver("ws"))
+	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m"}}})
+	first, _ := svc.List(ctx, "ws", StateOpen)
+	record(t, conn, &runs.Run{ID: "w2", WorkspaceID: "ws", ItemID: "it2", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m", "same_as": first[0].ID}}})
+	if _, err := svc.Accept(ctx, first[0].ID, "", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	// Made again after the acceptance, naming the copy rather than the first.
+	time.Sleep(2 * time.Millisecond)
+	all, _ := svc.List(ctx, "ws", "")
+	var copyID string
+	for _, p := range all {
+		if p.ID != first[0].ID {
+			copyID = p.ID
+		}
+	}
+	record(t, conn, &runs.Run{ID: "w3", WorkspaceID: "ws", ItemID: "it3", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m", "same_as": copyID}}})
+	st, err := svc.Stats(ctx, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Recurrence) != 1 || st.Recurrence[0].ProposalID != first[0].ID || st.Recurrence[0].After != 1 || st.Recurrence[0].AfterItems[0] != "it3" {
+		t.Fatalf("one row for the group, the later copy counted: %+v", st.Recurrence)
 	}
 }

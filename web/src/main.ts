@@ -167,12 +167,19 @@ type MoreRow = { key: string; label: string; text: string; mono?: boolean; work?
 type WorkEntry = { name: string; result?: string; note?: string };
 // The watcher's record of a closed item (GET /api/inbox/{id}/watch).
 type WatchDecision = { kind: string; actor: string; note?: string; result?: string; created_at: string };
-type WatchProposal = { id: string; item_id: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
+type WatchProposal = { id: string; item_id: string; item_title?: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
 type WatchObservation = { id: string; run_id: string; kind: string; text: string; evidence?: string[] };
 type WatchRunView = { id: string; status: string; runner: string; summary?: string; fail_reason?: string; cost_usd?: number; created_at: string };
-type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string };
+type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string; outcome_skipped?: string };
 // The watcher's pipeline settings (watch.mode off|close, runner, budget).
 type PipeWatch = { mode: string; runner?: string; budget_usd?: number };
+// The Watcher view: proposals of a workspace grouped by what they repeat,
+// the numbers (GET /api/watch/stats) and the months (GET /api/watch/baseline).
+type WatchAcceptance = { target: string; runner: string; accepted: number; dismissed: number; open: number };
+type WatchRecurrence = { proposal_id: string; item_id: string; target: string; name: string; accepted_at: string; result?: string; after: number; after_items: string[] };
+type WatchStats = { workspace_id: string; acceptance: WatchAcceptance[]; recurrence: WatchRecurrence[]; watches: number; cost_usd: number };
+type WatchMonth = { month: string; items: number; done: number; discarded: number; stops: number; send_backs: number; questions: number; failed_runs: number; cost_usd: number; cost_per_item: number; watch_cost_usd: number };
+type WatchGroup = { key: string; head: WatchProposal; items: { id: string; title: string }[]; count: number };
 type StageRow = { key: string; name: string; who: string; state: string; when: string; at?: string; round: string; lines: string[]; links: LinkRow[]; more: MoreRow[]; moreLabel: string; warn: string; logs: LogButton[]; plans: boolean; hidden?: boolean };
 type TextRow = { key: string; ic: string; text: string; more?: MoreRow[] };
 // The item's record of review findings (GET /api/inbox/{id}/findings).
@@ -192,7 +199,7 @@ type AuditEntry = { id: string; action: string; actor: string; via?: string; not
 type InboxForm = { id: string; title: string; tags: string; workspace: string; agents: string; branch: string; ref: string; needs: string; auto: boolean; template: string; wsLocked: boolean; branchLocked: boolean };
 
 const UI_AUTHOR = 'ui';
-type View = 'sessions' | 'blackboard' | 'plans' | 'inbox' | 'index' | 'keys' | 'workspaces' | 'workers' | 'webhooks';
+type View = 'sessions' | 'blackboard' | 'plans' | 'inbox' | 'index' | 'keys' | 'workspaces' | 'workers' | 'webhooks' | 'watcher';
 // Webhook subscriptions (internal/integrations; /api/webhooks).
 type Webhook = { id: string; name: string; url: string; workspaces: string[]; groups: string[]; types: string[]; enabled: boolean; disabled_reason?: string; failing_since?: string; created_by: string; created_at: string; updated_at: string };
 type WebhookAttempt = { at: string; code?: number; error?: string; duration_ms: number };
@@ -370,6 +377,7 @@ const appState = () => ({
   // The watcher on a closed item: its runs, observations and proposals, a
   // note per proposal for the decision, and the busy flag.
   previewWatch: null as WatchView | null,
+  watcher: { ws: '', state: 'open', loading: false, proposals: [] as WatchProposal[], stats: null as WatchStats | null, months: [] as WatchMonth[] },
   watchNotes: {} as Record<string, string>,
   watchBusy: false,
   // What each finished run says it did, by run id (GET /api/runs/{id}'s
@@ -763,7 +771,7 @@ const appState = () => ({
 
   // ---- page chrome ----
   viewTitle(): string {
-    return ({ sessions: 'Sessions', blackboard: 'Blackboard', plans: 'Plans', inbox: 'Inbox', index: 'Code index', keys: 'API keys', workspaces: 'Workspaces', workers: 'Workers', webhooks: 'Webhooks' } as Record<string, string>)[this.activeView] ?? '';
+    return ({ sessions: 'Sessions', blackboard: 'Blackboard', plans: 'Plans', inbox: 'Inbox', index: 'Code index', keys: 'API keys', workspaces: 'Workspaces', workers: 'Workers', webhooks: 'Webhooks', watcher: 'Watcher' } as Record<string, string>)[this.activeView] ?? '';
   },
   // Phone navigation drawer: focus moves in on open, Escape closes and
   // returns focus to the menu button. Closed, the drawer is invisible to
@@ -888,6 +896,7 @@ const appState = () => ({
     if (v === 'workspaces') { this.fetchWorkspaces(); this.fetchGroups(); this.fetchMcpDefs(); this.fetchSchedules(); if (this.whoamiIsRoot()) this.fetchKeys(); }
     if (v === 'workers') this.fetchWorkers();
     if (v === 'webhooks') { this.fetchWebhooks(); if (this.whoamiIsRoot()) this.fetchGroups(); }
+    if (v === 'watcher') this.fetchWatcher();
   },
   whoamiIsRoot(): boolean { return !!this.whoami && this.whoami.root; },
   setWorkspace(ws: string) {
@@ -1061,6 +1070,7 @@ const appState = () => ({
     else if (this.activeView === 'workspaces') { await this.fetchWorkspaces(); await this.fetchGroups(); await this.fetchMcpDefs(); await this.fetchSchedules(); if (this.whoamiIsRoot()) await this.fetchKeys(); }
     else if (this.activeView === 'workers') await this.fetchWorkers();
     else if (this.activeView === 'webhooks') { await this.fetchWebhooks(); if (this.whoamiIsRoot()) await this.fetchGroups(); }
+    else if (this.activeView === 'watcher') await this.fetchWatcher();
   },
   async selectSession(id: string) {
     this.selectedSessionId = id; localStorage.setItem('skopos:session', id);
@@ -1558,7 +1568,7 @@ const appState = () => ({
     if (!w || w.runs.length === 0) return w && w.skipped ? 'Not watched by itself: ' + w.skipped : 'Not watched yet.';
     const r = w.runs[0];
     const cost = r.cost_usd ? ' ($' + r.cost_usd.toFixed(2) + ')' : '';
-    if (r.status === 'succeeded') return (r.summary || 'Watched.') + cost;
+    if (r.status === 'succeeded') return (r.summary || 'Watched.') + cost + (w.outcome_skipped ? ' The outcome was not watched: ' + w.outcome_skipped : '');
     if (['queued', 'claimed', 'running', 'paused'].includes(r.status)) return 'The watch is ' + this.statusText(r.status).toLowerCase() + ' on ' + r.runner + '.';
     return 'The watch did not finish: ' + (r.fail_reason || r.status) + cost;
   },
@@ -1591,13 +1601,98 @@ const appState = () => ({
       await Promise.all([this.fetchPreviewWatch(item.id), this.fetchPreviewRuns(item.id)]);
     } finally { this.watchBusy = false; }
   },
+  // The Watcher view reads one workspace: the picked one, else the one
+  // chosen in the view, else the first.
+  watcherWorkspace(): string {
+    if (this.activeWorkspace) return this.activeWorkspace;
+    if (this.watcher.ws) return this.watcher.ws;
+    const opts = this.workspaceOptions();
+    return opts.length ? opts[0].id : '';
+  },
+  setWatcherWorkspace(ws: string) { this.watcher.ws = ws; this.fetchWatcher(); },
+  setWatcherState(st: string) { this.watcher.state = st; this.fetchWatcher(); },
+  async fetchWatcher() {
+    const ws = this.watcherWorkspace();
+    if (!ws) { this.watcher.proposals = []; this.watcher.stats = null; this.watcher.months = []; return; }
+    this.watcher.loading = true;
+    try {
+      const q = 'workspace_id=' + encodeURIComponent(ws);
+      // All states are read: grouping needs the proposals a repeat names.
+      const [pres, sres, bres] = await Promise.all([
+        this.authFetch('/api/watch/proposals?' + q),
+        this.authFetch('/api/watch/stats?' + q),
+        this.authFetch('/api/watch/baseline?' + q + '&months=6'),
+      ]);
+      if (ws !== this.watcherWorkspace()) return;
+      this.watcher.proposals = pres.ok ? (((await pres.json()) as { proposals: WatchProposal[] }).proposals ?? []) : [];
+      this.watcher.stats = sres.ok ? ((await sres.json()) as WatchStats) : null;
+      this.watcher.months = bres.ok ? (((await bres.json()) as { months: WatchMonth[] }).months ?? []) : [];
+    } finally { this.watcher.loading = false; }
+  },
+  // Proposals grouped by what they repeat: a proposal and every later one
+  // naming it (through same_as, followed to the first) are one group, shown
+  // by its newest open member (else its first) with the items behind it.
+  watcherGroups(): WatchGroup[] {
+    const all = this.watcher.proposals;
+    const byId = new Map<string, WatchProposal>(all.map((p: WatchProposal) => [p.id, p]));
+    const rootOf = (p: WatchProposal): string => {
+      let cur = p; const seen = new Set<string>();
+      while (cur.same_as && byId.has(cur.same_as) && !seen.has(cur.id)) { seen.add(cur.id); cur = byId.get(cur.same_as) as WatchProposal; }
+      return cur.id;
+    };
+    const groups = new Map<string, WatchProposal[]>();
+    for (const p of all) {
+      const r = rootOf(p);
+      if (!groups.has(r)) groups.set(r, []);
+      (groups.get(r) as WatchProposal[]).push(p);
+    }
+    const out: WatchGroup[] = [];
+    for (const [root, members] of groups) {
+      const open = members.filter((p: WatchProposal) => p.state === 'open');
+      const want = this.watcher.state ? members.filter((p: WatchProposal) => p.state === this.watcher.state) : open;
+      if (this.watcher.state && want.length === 0) continue;
+      const head = want.length ? want[0] : (byId.get(root) as WatchProposal);
+      const seenItems = new Set<string>();
+      const items: { id: string; title: string }[] = [];
+      for (const p of members) {
+        if (seenItems.has(p.item_id)) continue;
+        seenItems.add(p.item_id);
+        items.push({ id: p.item_id, title: p.item_title || p.item_id });
+      }
+      out.push({ key: root + '|' + members.map((p: WatchProposal) => p.id + p.state).join(','), head, items, count: members.length });
+    }
+    return out;
+  },
+  // The counts above the list go by group, like the list: a proposal made
+  // on three items is one. A group with an open copy counts as open.
+  watcherCount(state: string): number {
+    const all = this.watcher.proposals;
+    const byId = new Map<string, WatchProposal>(all.map((p: WatchProposal) => [p.id, p]));
+    const groups = new Map<string, string[]>();
+    for (const p of all) {
+      let cur = p; let n = 0;
+      while (cur.same_as && byId.has(cur.same_as) && n++ < 50) cur = byId.get(cur.same_as) as WatchProposal;
+      groups.set(cur.id, (groups.get(cur.id) || []).concat(p.state));
+    }
+    let count = 0;
+    for (const states of groups.values()) {
+      const st = states.includes('open') ? 'open' : (states.includes('accepted') ? 'accepted' : 'dismissed');
+      if (st === state) count++;
+    }
+    return count;
+  },
+  money(v: number): string { return '$' + (v || 0).toFixed(2); },
+  openWatchItem(id: string) {
+    this.switchView('inbox');
+    this.openInboxPreview({ id } as InboxItem);
+  },
   watchNote(id: string): string { return this.watchNotes[id] || ''; },
   setWatchNote(id: string, text: string) { this.watchNotes = { ...this.watchNotes, [id]: text }; },
   acceptProposal(p: WatchProposal) { return this.decideProposal(p, 'accept'); },
   dismissProposal(p: WatchProposal) { return this.decideProposal(p, 'dismiss'); },
   async decideProposal(p: WatchProposal, kind: string) {
-    const item = this.previewItem;
-    if (!item || this.watchBusy) return;
+    const item = this.showInboxPreview ? this.previewItem : null;
+    if (this.watchBusy) return;
     this.watchBusy = true;
     try {
       const res = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/' + kind, {
@@ -1609,7 +1704,8 @@ const appState = () => ({
       delete notes[p.id];
       this.watchNotes = notes;
       this.notify(kind === 'accept' ? (out.decision && out.decision.result ? 'Accepted: item ' + out.decision.result.slice(0, 8) + ' opened' : 'Accepted') : 'Dismissed', 'success');
-      await this.fetchPreviewWatch(item.id);
+      if (item) await this.fetchPreviewWatch(item.id);
+      if (this.activeView === 'watcher') await this.fetchWatcher();
     } finally { this.watchBusy = false; }
   },
   // Section defaults follow the status: the description is open until the
@@ -4109,6 +4205,7 @@ const appState = () => ({
     return out;
   },
   pipeWatchHint(): string {
+    if (this.pipe.watchMode === 'close,outcome') return 'As at close, and once more when the pull request was closed without merging, stayed open 30 days, or got commits after your sign-off: the watcher then says what the outcome adds.';
     if (this.pipe.watchMode === 'close') return 'When an item that went through the pipeline is done or discarded, an agent reads its record and proposes changes; you accept or dismiss each. One at a time, within the day\'s budget (default $5).';
     if (this.pipe.watchMode === 'off') return 'Off here; an approver can still run a watch on a closed item by hand.';
     if (this.pipe.watchInherited) return 'Inherited: ' + this.pipe.watchInherited + '.';

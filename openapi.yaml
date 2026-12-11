@@ -3046,6 +3046,7 @@ paths:
                   observations: { type: array, items: { $ref: "#/components/schemas/WatchObservation" } }
                   proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
                   skipped: { type: string, description: Why no automatic watch ran for the item }
+                  outcome_skipped: { type: string, description: "Why the outcome's watch did not run" }
         "401": { description: Unauthorized }
         "404": { description: Not found or out of scope }
     post:
@@ -3097,10 +3098,92 @@ paths:
                   proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
         "401": { description: Unauthorized }
 
+  /api/watch/stats:
+    get:
+      summary: What became of the watcher's proposals in a workspace
+      operationId: watchStats
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Acceptance per target and runner, and accepted proposals made again after they were accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace_id: { type: string }
+                  watches: { type: integer, description: Watch runs that finished }
+                  cost_usd: { type: number, description: What all watch runs cost }
+                  acceptance:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        target: { type: string }
+                        runner: { type: string }
+                        accepted: { type: integer }
+                        dismissed: { type: integer }
+                        open: { type: integer }
+                  recurrence:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        proposal_id: { type: string }
+                        item_id: { type: string }
+                        target: { type: string }
+                        name: { type: string }
+                        accepted_at: { type: string, format: date-time }
+                        result: { type: string }
+                        after: { type: integer, description: Later proposals naming it in same_as, made after it was accepted }
+                        after_items: { type: array, items: { type: string } }
+        "400": { description: workspace_id missing }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope }
+
+  /api/watch/baseline:
+    get:
+      summary: A workspace's closed items per month
+      description: "Items that went through the pipeline, counted in the month they closed (UTC), newest first."
+      operationId: watchBaseline
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, required: true, schema: { type: string } }
+        - { name: months, in: query, schema: { type: integer, minimum: 1, maximum: 24, default: 6 } }
+      responses:
+        "200":
+          description: The months
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  months:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        month: { type: string, example: "2026-12" }
+                        items: { type: integer }
+                        done: { type: integer }
+                        discarded: { type: integer }
+                        stops: { type: integer, description: Times a person resumed a stopped item (inbox.retry) }
+                        send_backs: { type: integer, description: Changes requested at a gate }
+                        questions: { type: integer }
+                        failed_runs: { type: integer }
+                        cost_usd: { type: number, description: "The pipeline's runs, watches left out" }
+                        cost_per_item: { type: number }
+                        watch_cost_usd: { type: number }
+        "400": { description: workspace_id missing or months not a positive number }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope }
+
   /api/watch/proposals/{id}/accept:
     post:
       summary: Accept a proposal (approver)
-      description: "A repository proposal opens a new inbox item with the proposal as its brief; other targets are only marked. Audited as watch.accept."
+      description: "A repository proposal opens a new inbox item with the proposal as its brief; other targets are only marked. Its open copies on other items (linked through same_as) are accepted with it. Audited as watch.accept."
       operationId: watchAccept
       security: [{ BearerAuth: [] }]
       parameters:
@@ -3118,7 +3201,7 @@ paths:
   /api/watch/proposals/{id}/dismiss:
     post:
       summary: Dismiss a proposal (approver)
-      description: Audited as watch.dismiss.
+      description: Its open copies on other items (linked through same_as) are dismissed with it. Audited as watch.dismiss.
       operationId: watchDismiss
       security: [{ BearerAuth: [] }]
       parameters:
@@ -5058,7 +5141,7 @@ components:
       type: object
       description: "The watcher: an agent reads a closed item's record and proposes changes. Left out = not set at this level (a workspace takes its group's, else off). A workspace's setting replaces its group's as a whole. The document is replaced whole: send it on every save."
       properties:
-        mode: { type: string, enum: [off, close], description: "close = watch each item that went through the pipeline when it closes" }
+        mode: { type: string, enum: [off, close, "close,outcome"], description: "close = watch each item that went through the pipeline when it closes; close,outcome = and again when its pull request's outcome differs from the sign-off (closed unmerged, open at 30 days, commits after sign-off)" }
         runner: { type: string, description: "Runner the watcher uses; empty = the first runner of the review stage" }
         budget_usd: { type: number, description: "Dollars a UTC day the automatic watches of a workspace may cost; 0 = the default, 5" }
     WatchObservation:
@@ -5076,6 +5159,7 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         item_id: { type: string }
+        item_title: { type: string }
         run_id: { type: string }
         target: { type: string, enum: [repository, brief, config, pipeline] }
         name: { type: string, description: "The file, brief, config field or stage" }

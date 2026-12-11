@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/dbtime"
 	"github.com/martinsuchenak/skopos/internal/itemreport"
 	"github.com/martinsuchenak/skopos/internal/qa"
 	"github.com/martinsuchenak/skopos/internal/runs"
@@ -45,8 +46,26 @@ func watchRun(ctx context.Context) (*auth.RunIdentity, error) {
 // workspace by this file, not by the run token's capabilities.
 func internal(ctx context.Context) context.Context { return auth.WithPrincipal(ctx, nil) }
 
-// Record is the watch_record tool: the run's item's report.
-func (s *Service) Record(ctx context.Context) (*itemreport.Report, error) {
+// RecordView is what watch_record answers: the item's report and what
+// earlier watches of the item said, so a later one (at the outcome) says
+// what is new instead of repeating them.
+type RecordView struct {
+	Report         *itemreport.Report `json:"report"`
+	EarlierWatches []EarlierWatch     `json:"earlier_watches,omitempty"`
+}
+
+// EarlierWatch is one finished watch of the item, oldest first.
+type EarlierWatch struct {
+	RunID        string        `json:"run_id"`
+	At           time.Time     `json:"at"`
+	Summary      string        `json:"summary"`
+	Observations []Observation `json:"observations"`
+	Proposals    []Proposal    `json:"proposals"`
+}
+
+// Record is the watch_record tool: the run's item's report and its
+// earlier watches.
+func (s *Service) Record(ctx context.Context) (*RecordView, error) {
 	run, err := watchRun(ctx)
 	if err != nil {
 		return nil, err
@@ -54,7 +73,44 @@ func (s *Service) Record(ctx context.Context) (*itemreport.Report, error) {
 	if s.reads.Report == nil {
 		return nil, fmt.Errorf("%w: the item report is not available", ErrNotFound)
 	}
-	return s.reads.Report(internal(ctx), run.ItemID)
+	rep, err := s.reads.Report(internal(ctx), run.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	v := &RecordView{Report: rep}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, result_summary, created_at FROM runs
+		WHERE item_id = ? AND stage = ? AND status = 'succeeded' AND id <> ?
+		ORDER BY created_at, id`, run.ItemID, runs.StageWatch, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	var earlier []EarlierWatch
+	for rows.Next() {
+		var e EarlierWatch
+		var at string
+		if err := rows.Scan(&e.RunID, &e.Summary, &at); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		e.At, _ = dbtime.Parse(at)
+		earlier = append(earlier, e)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	for i := range earlier {
+		if earlier[i].Observations, err = s.observations(ctx, `WHERE run_id = ?`, earlier[i].RunID); err != nil {
+			return nil, err
+		}
+		if earlier[i].Proposals, err = s.proposals(ctx, `WHERE p.run_id = ?`, earlier[i].RunID); err != nil {
+			return nil, err
+		}
+	}
+	v.EarlierWatches = earlier
+	return v, nil
 }
 
 // RunLog is the watch_run_log tool: lines of one of the item's runs,
