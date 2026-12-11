@@ -31,6 +31,8 @@ Optional — if absent, skopos runs on defaults. The file is gitignored (may con
 | `--cleanup-retention-days` | `CLEANUP_RETENTION_DAYS` | `cleanup.retention_days` | `30` | Days to retain data (0 disables cleanup). The cleanup runs every 10 minutes; a run longer than a second is logged as a `slow cleanup` warning |
 | `--cleanup-items-days` | `CLEANUP_ITEMS_DAYS` | `cleanup.items_days` | `400` | Days a done or discarded item, with its plan, is kept after it closed (0 keeps them). A signed-off item whose pull request has no outcome yet is kept at least 37 days |
 | `--cleanup-run-logs-days` | `CLEANUP_RUN_LOGS_DAYS` | `cleanup.run_logs_days` | `120` | Days the logs of an item's runs are kept after the item closed (0 keeps them). An open item's run logs are kept however old they are. `serve` logs the size of run logs and items at start |
+| `--cleanup-captures-days` | `CLEANUP_CAPTURES_DAYS` | `cleanup.captures_days` | `90` | Days the prompts captured from hands-on sessions are kept (0 keeps them) ([Capturing your corrections](guides/remote.md#capturing-your-corrections)) |
+| `--owner` | `SKOPOS_OWNER` | `server.owner` | (empty = `root`) | The person the root key belongs to: what root's captured prompts are recorded under |
 | `--public-url` | `SKOPOS_PUBLIC_URL` | `server.public_url` | — | The URL other systems reach the server at; webhook and feed payloads link to items from it ([Connecting another system](guides/external-systems.md)) |
 | `--integrations-key` | `SKOPOS_INTEGRATIONS_KEY` | `integrations.secret_key` | — | The server's secret key: it seals the secrets skopos stores (webhook signing secrets, MCP server credentials). Without it webhooks are off and no secret can be stored (the event feed works). Keep a copy apart from the database, and change it only by rotating — see [The secret key](concepts/workspace-config.md#the-secret-key) |
 | `--integrations-previous-key` | `SKOPOS_INTEGRATIONS_PREVIOUS_KEY` | `integrations.previous_secret_key` | — | The secret key the server had before. Set it while changing the key, run `skopos secret-key rotate`, then remove it |
@@ -59,6 +61,7 @@ automatically; flags and `SKOPOS_SERVER_URL`/`SKOPOS_API_KEY` override it.
 |-------------|---------|---------|-------------|
 | `client.server_url` | `SKOPOS_SERVER_URL` | (empty = local index) | Remote skopos URL for index/query commands |
 | `client.api_key` | `SKOPOS_API_KEY` | (empty) | API key for the remote server |
+| `client.capture` | `SKOPOS_CAPTURE` | `false` | Send the prompts you type in hands-on agent sessions to the server ([Capturing your corrections](guides/remote.md#capturing-your-corrections)) |
 
 ### Worker
 
@@ -482,6 +485,60 @@ from the reviewer.
   - Every request is audit-logged (`inbox.second_opinion`).
 - **The runner** needs a worker that offers it, like any pinned run. It runs
   with the repo's `review` profile, so a contained stage keeps its tools.
+
+#### The watcher (after an item closes)
+
+The **watcher** is an agent that reads a closed item's record and proposes
+changes. The record covers the brief, the plans, questions and answers, the
+runs and their logs, the findings, your decisions and what became of the
+pull request. A proposal changes nothing until you accept it.
+
+- **What it writes.** A summary, observations, and proposals. Each
+  observation has a kind: question, stop, cost, finding, setup, outcome or
+  other. A proposal names its target and why. Each proposal and observation
+  cites the record (`run:<id>`, `question:<id>`, `finding:<id>`, a log line).
+  The watcher can also look at earlier items of the workspace
+  (`watch_history`). A proposal that repeats an earlier one is linked to it,
+  and the earlier one shows how often it came back.
+- **Proposal targets.**
+  - `repository`: a change to the repository's files, such as AGENTS.md or
+    a skill. **Accept** opens a new inbox item with the proposal as its
+    brief. That item is planned and approved like any other.
+  - `brief`: a focus brief.
+  - `config`: a workspace config field.
+  - `pipeline`: a stage of the pipeline settings.
+
+  For `brief`, `config` and `pipeline`, Accept only records your decision;
+  you make the change in the settings. The watcher may not propose changes
+  to its own settings.
+- **When it runs.**
+  - **By hand:** an approver presses **Run watch** in a closed item's
+    preview, or calls `POST /api/inbox/{id}/watch`.
+  - **By itself:** set the watcher to "When an item closes" in the
+    Settings dialog (Options), or run `skopos workspace|group pipeline set
+    --watch close` (`--watch-runner`, `--watch-budget`; `--watch off`;
+    `--watch none` leaves it to the group). Only items that went through
+    the pipeline and closed (done or discarded) in the last 24 hours are
+    watched, one at a time per workspace.
+- **Budget.** Automatic watches stop for the day (UTC) once that day's
+  watches of the workspace have cost the budget (default $5). An item
+  passed over for the budget is recorded as skipped once (audit
+  `watch.skipped`) and is not watched later by itself. Run it by hand.
+- **Runner.** The setting's runner, else the first runner of the workspace's
+  review stage. A watch runs with the `review` profile in an empty folder.
+  It reads the record through its own MCP tools (`watch_run_log`,
+  `watch_history`, `watch_record`) and the item report, not the repository.
+- **Where you read it.** The **Watcher** section of a closed item's
+  preview has the newest watch's summary, its observations and each
+  proposal with **Accept** and **Dismiss** (approver; an optional note). The
+  API is `GET /api/inbox/{id}/watch` for the item and `GET
+  /api/watch/proposals?workspace_id=&state=open` for proposals across
+  items. Decisions are audited (`watch.accept`, `watch.dismiss`), as are
+  watches run by hand (`watch.run`).
+- **Settings.** The `watch` object of the pipeline settings: `mode` (`off`
+  or `close`), `runner`, `budget_usd`. A workspace's setting replaces its
+  group's as a whole. An item is not deleted by the cleanup while a watch
+  of it is queued or running.
 
 #### Review findings
 

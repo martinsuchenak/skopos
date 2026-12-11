@@ -9,6 +9,7 @@ import (
 
 	"github.com/paularlott/logger"
 
+	"github.com/martinsuchenak/skopos/internal/captures"
 	"github.com/martinsuchenak/skopos/internal/events"
 	"github.com/martinsuchenak/skopos/internal/idempotency"
 	"github.com/martinsuchenak/skopos/internal/integrations"
@@ -21,9 +22,12 @@ type Cleaner struct {
 	// plan) and its runs' logs are kept; 0 = kept (record.go).
 	itemsAge   time.Duration
 	runLogsAge time.Duration
-	interval   time.Duration
-	log        logger.Logger
-	hub        *events.Hub
+	// capturesAge: how long the operator's captured prompts are kept; 0 =
+	// kept.
+	capturesAge time.Duration
+	interval    time.Duration
+	log         logger.Logger
+	hub         *events.Hub
 }
 
 // NewCleaner deletes what is past retention; items and run logs too until
@@ -44,6 +48,12 @@ func NewCleaner(db *sql.DB, retention time.Duration, log logger.Logger, hub *eve
 // plan) and its runs' logs are kept; 0 keeps them.
 func (c *Cleaner) SetRecordAges(items, runLogs time.Duration) *Cleaner {
 	c.itemsAge, c.runLogsAge = items, runLogs
+	return c
+}
+
+// SetCapturesAge sets how long captured prompts are kept; 0 keeps them.
+func (c *Cleaner) SetCapturesAge(age time.Duration) *Cleaner {
+	c.capturesAge = age
 	return c
 }
 
@@ -156,6 +166,13 @@ func (c *Cleaner) clean(ctx context.Context) error {
 	// a subscription still has to deliver stay).
 	if err := integrations.Prune(ctx, c.db, cutoff); err != nil {
 		return err
+	}
+
+	// The operator's captured prompts past their age.
+	if c.capturesAge > 0 {
+		if _, err := captures.Prune(ctx, c.db, now.Add(-c.capturesAge)); err != nil {
+			return err
+		}
 	}
 
 	// Idempotency keys past their 24 hours.

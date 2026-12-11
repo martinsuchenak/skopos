@@ -1,0 +1,391 @@
+package watch
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/db"
+	"github.com/martinsuchenak/skopos/internal/dbtime"
+	"github.com/martinsuchenak/skopos/internal/ids"
+	"github.com/martinsuchenak/skopos/internal/inbox"
+	"github.com/martinsuchenak/skopos/internal/pipeline"
+	"github.com/martinsuchenak/skopos/internal/runs"
+	_ "modernc.org/sqlite"
+)
+
+func testDB(t *testing.T) *sql.DB {
+	t.Helper()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "w.db")+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := db.RunMigrations(conn); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func addItem(t *testing.T, db *sql.DB, id, ws, status string) {
+	t.Helper()
+	ts := dbtime.Format(time.Now())
+	if _, err := db.Exec(`INSERT INTO inbox_items (id, workspace_id, title, author_agent_id, status, created_at, updated_at) VALUES (?, ?, ?, 'a', ?, ?, ?)`,
+		id, ws, "item "+id, status, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func addRun(t *testing.T, db *sql.DB, id, ws, item, stage, status string, cost float64) {
+	t.Helper()
+	ts := dbtime.Format(time.Now())
+	if _, err := db.Exec(`INSERT INTO runs (id, workspace_id, item_id, stage, status, cost_usd, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, ws, item, stage, status, cost, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakes for the services the watcher calls.
+type fakeItems struct {
+	db      *sql.DB
+	created []inbox.CreateInput
+	fail    error
+}
+
+func (f *fakeItems) ReadItem(ctx context.Context, id string) (*inbox.Item, error) {
+	var it inbox.Item
+	var st string
+	err := f.db.QueryRowContext(ctx, `SELECT id, workspace_id, title, status FROM inbox_items WHERE id = ?`, id).Scan(&it.ID, &it.WorkspaceID, &it.Title, &st)
+	if err != nil {
+		return nil, inbox.ErrNotFound
+	}
+	if err := auth.RequireWorkspaceQuiet(ctx, it.WorkspaceID); err != nil {
+		return nil, inbox.ErrNotFound
+	}
+	it.Status = inbox.Status(st)
+	return &it, nil
+}
+
+func (f *fakeItems) CreateItem(ctx context.Context, in inbox.CreateInput) (*inbox.Item, error) {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	f.created = append(f.created, in)
+	id := ids.New()
+	addItemNoT(f.db, id, in.WorkspaceID)
+	return &inbox.Item{ID: id, WorkspaceID: in.WorkspaceID, Title: in.Title}, nil
+}
+
+func addItemNoT(db *sql.DB, id, ws string) {
+	ts := dbtime.Format(time.Now())
+	_, _ = db.Exec(`INSERT INTO inbox_items (id, workspace_id, title, author_agent_id, status, created_at, updated_at) VALUES (?, ?, 'x', 'watcher', 'open', ?, ?)`, id, ws, ts, ts)
+}
+
+type fakeQueue struct {
+	db     *sql.DB
+	queued []runs.QueueInput
+	fail   error
+}
+
+func (f *fakeQueue) Queue(ctx context.Context, in runs.QueueInput) (*runs.Run, error) {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	var n int
+	_ = f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE item_id = ? AND stage = ? AND status IN ('queued','claimed','running','paused')`, in.ItemID, in.Stage).Scan(&n)
+	if n > 0 {
+		return nil, runs.ErrDuplicateActive
+	}
+	f.queued = append(f.queued, in)
+	r := &runs.Run{ID: ids.New(), WorkspaceID: in.WorkspaceID, ItemID: in.ItemID, Stage: in.Stage, Runner: in.Runner}
+	ts := dbtime.Format(time.Now())
+	_, err := f.db.ExecContext(ctx, `INSERT INTO runs (id, workspace_id, item_id, stage, runner, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
+		r.ID, r.WorkspaceID, r.ItemID, r.Stage, r.Runner, ts, ts)
+	return r, err
+}
+
+type fakeSettings map[string]*pipeline.WatchSettings
+
+func (f fakeSettings) Watch(_ context.Context, ws string) (*pipeline.WatchSettings, string, error) {
+	return f[ws], "claude", nil
+}
+
+func approver(ws ...string) *auth.Principal {
+	p := &auth.Principal{KeyID: "k1", Approver: true, Workspaces: map[string]struct{}{}}
+	for _, w := range ws {
+		p.Workspaces[w] = struct{}{}
+	}
+	return p
+}
+
+func as(p *auth.Principal) context.Context { return auth.WithPrincipal(context.Background(), p) }
+
+// record stores a result as a watch run of item would report it.
+func record(t *testing.T, conn *sql.DB, run *runs.Run, res any) {
+	t.Helper()
+	raw, _ := json.Marshal(res)
+	tx, err := conn.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (Recorder{}).RecordWatch(context.Background(), tx, run, raw, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckKeepsWhatItCan(t *testing.T) {
+	conn := testDB(t)
+	res := Result{
+		Observations: []Observation{{Kind: "cost", Text: "Three retries on setup."}, {Kind: "nonsense", Text: "x"}, {Kind: "stop", Text: "  "}},
+		Proposals: []Proposal{
+			{Target: "repository", Name: "AGENTS.md", Change: "Run task check before pushing.", Why: "checks failed twice"},
+			{Target: "config", Name: "check_timeout", Change: "20m"},
+			{Target: "config", Name: "no_such_field", Change: "1"},
+			{Target: "pipeline", Name: "watch.mode", Change: "off"},
+			{Target: "elsewhere", Name: "x", Change: "y"},
+			{Target: "brief", Name: "security", Change: "", Why: "empty"},
+			{Target: "repository", Name: "AGENTS.md", Change: "z", SameAs: "not-a-proposal"},
+		},
+	}
+	obs, props := check(context.Background(), conn, "ws", res)
+	if len(props) != 3 {
+		t.Fatalf("kept %d proposals, want 3: %+v", len(props), props)
+	}
+	if props[2].SameAs != "" {
+		t.Fatalf("a same_as naming no proposal is dropped: %q", props[2].SameAs)
+	}
+	var refused []string
+	for _, o := range obs {
+		if o.Kind == "proposal" {
+			refused = append(refused, o.Text)
+		}
+	}
+	if len(refused) != 4 {
+		t.Fatalf("refused proposals kept as observations: %v", refused)
+	}
+	if !strings.Contains(strings.Join(refused, "|"), "the watcher's own settings") {
+		t.Fatalf("a proposal on the watcher's own settings is refused: %v", refused)
+	}
+	if obs[1].Kind != "other" {
+		t.Fatalf("an unknown kind is other: %+v", obs[1])
+	}
+}
+
+func TestRecordDecideAndView(t *testing.T) {
+	conn := testDB(t)
+	addItem(t, conn, "it1", "ws", "done")
+	addItem(t, conn, "it2", "other", "done")
+	items := &fakeItems{db: conn}
+	svc := NewService(conn, items, &fakeQueue{db: conn}, fakeSettings{})
+	run := &runs.Run{ID: "run1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}
+	addRun(t, conn, "run1", "ws", "it1", runs.StageWatch, "succeeded", 0.4)
+	record(t, conn, run, map[string]any{
+		"summary":      "went fine",
+		"observations": []map[string]any{{"kind": "question", "text": "The planner asked for the branch prefix.", "evidence": []string{"question:q1"}}},
+		"proposals": []map[string]any{
+			{"target": "repository", "name": "AGENTS.md", "change": "Branches start with agent/.", "why": "asked twice", "evidence": []string{"run:run1"}},
+			{"target": "config", "name": "check_timeout", "change": "20m"},
+		},
+	})
+	ctx := as(approver("ws"))
+	v, err := svc.ForItem(ctx, "it1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Runs) != 1 || len(v.Observations) != 1 || len(v.Proposals) != 2 {
+		t.Fatalf("view: %+v", v)
+	}
+	var repo, cfg Proposal
+	for _, p := range v.Proposals {
+		if p.Target == TargetRepository {
+			repo = p
+		} else {
+			cfg = p
+		}
+	}
+	// A plain key (no approver) may not decide.
+	plain := approver("ws")
+	plain.Approver = false
+	if _, err := svc.Accept(as(plain), repo.ID, "", "dashboard"); !errors.Is(err, auth.ErrApproverRequired) {
+		t.Fatalf("a non-approver accepts: %v", err)
+	}
+	// Another workspace's approver does not see it.
+	if _, err := svc.Accept(as(approver("other")), repo.ID, "", "dashboard"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("out of scope: %v", err)
+	}
+	// An accept whose item could not be created leaves the proposal open.
+	items.fail = errors.New("database is locked")
+	if _, err := svc.Accept(ctx, repo.ID, "", "dashboard"); err == nil {
+		t.Fatal("the failed create is reported")
+	}
+	items.fail = nil
+	got, err := svc.Accept(ctx, repo.ID, "yes please", "dashboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateAccepted || got.Decision == nil || got.Decision.Result == "" {
+		t.Fatalf("accepted repository proposal: %+v", got)
+	}
+	if len(items.created) != 1 || items.created[0].AuthorAgentID != "watcher" || !strings.Contains(items.created[0].Content, "Branches start with agent/.") || !strings.Contains(items.created[0].Content, "yes please") {
+		t.Fatalf("the new item: %+v", items.created)
+	}
+	if _, err := svc.Dismiss(ctx, repo.ID, "", "dashboard"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a decided proposal decided again: %v", err)
+	}
+	if got, err := svc.Dismiss(ctx, cfg.ID, "not now", "dashboard"); err != nil || got.State != StateDismissed || got.Decision.Result != "" {
+		t.Fatalf("dismissed: %+v %v", got, err)
+	}
+	if len(items.created) != 1 {
+		t.Fatalf("dismissing creates nothing: %+v", items.created)
+	}
+	open, err := svc.List(ctx, "ws", StateOpen)
+	if err != nil || len(open) != 0 {
+		t.Fatalf("open proposals: %+v %v", open, err)
+	}
+	// A later watch that repeats the accepted proposal is linked to it.
+	addItem(t, conn, "it3", "ws", "done")
+	record(t, conn, &runs.Run{ID: "run3", WorkspaceID: "ws", ItemID: "it3", Stage: runs.StageWatch},
+		map[string]any{"summary": "again", "proposals": []map[string]any{{"target": "repository", "name": "AGENTS.md", "change": "Same.", "same_as": repo.ID}}})
+	all, _ := svc.List(ctx, "ws", "")
+	for _, p := range all {
+		if p.ID == repo.ID && len(p.Repeats) != 1 {
+			t.Fatalf("the repeat is listed on the first proposal: %+v", p)
+		}
+	}
+}
+
+func TestRunNow(t *testing.T) {
+	conn := testDB(t)
+	addItem(t, conn, "open1", "ws", "planning")
+	addItem(t, conn, "done1", "ws", "done")
+	q := &fakeQueue{db: conn}
+	svc := NewService(conn, &fakeItems{db: conn}, q, fakeSettings{})
+	ctx := as(approver("ws"))
+	if _, err := svc.RunNow(ctx, "open1", "", "dashboard"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("an item still in the pipeline: %v", err)
+	}
+	r, err := svc.RunNow(ctx, "done1", "", "dashboard")
+	if err != nil || r.Runner != "claude" || q.queued[0].Stage != runs.StageWatch {
+		t.Fatalf("queued: %+v %v", r, err)
+	}
+	if _, err := svc.RunNow(ctx, "done1", "", "dashboard"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a second watch while one is queued: %v", err)
+	}
+}
+
+func TestSweep(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn}
+	set := fakeSettings{
+		"on":     &pipeline.WatchSettings{Mode: pipeline.WatchClose, BudgetUSD: 1},
+		"off":    &pipeline.WatchSettings{Mode: pipeline.WatchOff},
+		"broke":  &pipeline.WatchSettings{Mode: pipeline.WatchClose, BudgetUSD: 1},
+		"unused": nil,
+	}
+	svc := NewService(conn, &fakeItems{db: conn}, q, set)
+	for _, ws := range []string{"on", "off", "broke", "unused"} {
+		addItem(t, conn, ws+"-a", ws, "done")
+		addRun(t, conn, ws+"-impl-a", ws, ws+"-a", "implement", "succeeded", 1)
+	}
+	addItem(t, conn, "on-b", "on", "discarded")
+	addRun(t, conn, "on-impl-b", "on", "on-b", "plan", "failed", 1)
+	addItem(t, conn, "on-norun", "on", "done") // never went through the pipeline
+	// The broke workspace's watches already cost the day's budget.
+	addItem(t, conn, "broke-old", "broke", "done")
+	addRun(t, conn, "broke-w", "broke", "broke-old", runs.StageWatch, "succeeded", 1.5)
+
+	if err := svc.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.queued) != 1 || q.queued[0].ItemID != "on-a" {
+		t.Fatalf("one watch at a time, in the workspace that has it on: %+v", q.queued)
+	}
+	var reason string
+	if err := conn.QueryRow(`SELECT reason FROM watch_skips WHERE item_id = 'broke-a'`).Scan(&reason); err != nil || !strings.Contains(reason, "budget") {
+		t.Fatalf("the budget skip: %q %v", reason, err)
+	}
+	// The next sweep waits while the first watch runs, then takes the next.
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 1 {
+		t.Fatalf("while a watch runs: %+v %v", q.queued, err)
+	}
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded', cost_usd = 0.2 WHERE item_id = 'on-a' AND stage = 'watch'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 2 || q.queued[1].ItemID != "on-b" {
+		t.Fatalf("the next item: %+v %v", q.queued, err)
+	}
+	// An item closed before the window is not watched by itself.
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded' WHERE item_id = 'on-b' AND stage = 'watch'`); err != nil {
+		t.Fatal(err)
+	}
+	addItem(t, conn, "on-old", "on", "done")
+	addRun(t, conn, "on-impl-old", "on", "on-old", "implement", "succeeded", 1)
+	if _, err := conn.Exec(`UPDATE inbox_items SET status_since_ms = ? WHERE id = 'on-old'`, time.Now().Add(-2*sweepWindow).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 2 {
+		t.Fatalf("an old item: %+v %v", q.queued, err)
+	}
+}
+
+func TestSweepRetriesWhatFailedOnce(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn, fail: errors.New("database is locked")}
+	svc := NewService(conn, &fakeItems{db: conn}, q, fakeSettings{"on": &pipeline.WatchSettings{Mode: pipeline.WatchClose}})
+	addItem(t, conn, "a", "on", "done")
+	addRun(t, conn, "impl", "on", "a", "implement", "succeeded", 1)
+	if err := svc.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = conn.QueryRow(`SELECT COUNT(*) FROM watch_skips`).Scan(&n)
+	if n != 0 {
+		t.Fatal("a transient failure is not a skip")
+	}
+	q.fail = nil
+	if err := svc.Sweep(context.Background()); err != nil || len(q.queued) != 1 {
+		t.Fatalf("the next sweep queues it: %+v %v", q.queued, err)
+	}
+}
+
+func TestToolsAnswerOnlyAWatchRun(t *testing.T) {
+	conn := testDB(t)
+	addItem(t, conn, "it1", "ws", "done")
+	addItem(t, conn, "it2", "ws", "done")
+	addRun(t, conn, "impl1", "ws", "it1", "implement", "succeeded", 1)
+	addRun(t, conn, "impl2", "ws", "it2", "implement", "succeeded", 1)
+	svc := NewService(conn, &fakeItems{db: conn}, &fakeQueue{db: conn}, fakeSettings{})
+	svc.SetReads(Reads{Log: func(context.Context, string, int64) (*runs.LogPage, error) {
+		return &runs.LogPage{Records: []runs.LogRecord{{Src: "agent", Msg: "starting"}, {Src: "check", Msg: "FAIL: TestX"}, {Src: "worker", Msg: "done"}}}, nil
+	}})
+	if _, err := svc.RunLog(as(approver("ws")), "impl1", 1, 0, ""); !errors.Is(err, ErrNotWatchRun) {
+		t.Fatalf("a person's key: %v", err)
+	}
+	review := as(&auth.Principal{Run: &auth.RunIdentity{ID: "r", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageReview}})
+	if _, err := svc.History(review, ""); !errors.Is(err, ErrNotWatchRun) {
+		t.Fatalf("a review run: %v", err)
+	}
+	watchCtx := as(&auth.Principal{Run: &auth.RunIdentity{ID: "w", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}})
+	text, err := svc.RunLog(watchCtx, "impl1", 1, 0, "fail")
+	if err != nil || text != "2\tcheck\tFAIL: TestX\n" {
+		t.Fatalf("lines matching: %q %v", text, err)
+	}
+	if text, err := svc.RunLog(watchCtx, "impl1", 3, 3, ""); err != nil || text != "3\tworker\tdone\n" {
+		t.Fatalf("a range: %q %v", text, err)
+	}
+	if _, err := svc.RunLog(watchCtx, "impl2", 1, 0, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another item's run: %v", err)
+	}
+	if h, err := svc.History(watchCtx, "anything"); err != nil || h == nil {
+		t.Fatalf("history: %+v %v", h, err)
+	}
+}

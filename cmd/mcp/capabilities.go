@@ -69,7 +69,14 @@ var toolNeeds = map[string][]need{
 	// items: it needs a read of each.
 	"skopos_context": {{auth.AreaStatus, false}, {auth.AreaBlackboard, false}, {auth.AreaPlans, false}, {auth.AreaInbox, false}},
 
-	"skopos_workspaces":  {{auth.AreaWorkspaces, false}},
+	"skopos_workspaces": {{auth.AreaWorkspaces, false}},
+
+	// The watch tools answer only a watch run (runWatchTools), about its
+	// own item; a run's preset holds neither area, so toolAllowed lets a
+	// watch run through by its stage.
+	"watch_record":       {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	"watch_run_log":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	"watch_history":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"workspace_pipeline": {{auth.AreaWorkspaces, false}},
 }
 
@@ -95,6 +102,9 @@ var runImplementTools = map[string]bool{"plan_update_item": true}
 func toolAllowed(ctx context.Context, tool string) bool {
 	p := auth.PrincipalFromContext(ctx)
 	if !p.Capped() {
+		return true
+	}
+	if p.Run != nil && p.Run.Stage == "watch" && runWatchTools[tool] {
 		return true
 	}
 	if p.Run != nil && !runTools[tool] && (p.Run.Stage != "implement" || !runImplementTools[tool]) {

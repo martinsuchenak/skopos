@@ -1,0 +1,100 @@
+package watch
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/inbox"
+	"github.com/martinsuchenak/skopos/internal/rest"
+	"github.com/martinsuchenak/skopos/internal/runs"
+)
+
+// Handler serves the watcher's endpoints.
+type Handler struct{ service *Service }
+
+func NewHandler(s *Service) *Handler { return &Handler{service: s} }
+
+func respond(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, inbox.ErrNotFound), errors.Is(err, runs.ErrNotFound):
+		rest.RespondError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, runs.ErrInvalidInput), errors.Is(err, inbox.ErrInvalidInput):
+		rest.RespondError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrConflict):
+		rest.RespondError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, auth.ErrApproverRequired), errors.Is(err, auth.ErrOutOfScope), errors.Is(err, auth.ErrRootRequired):
+		rest.RespondError(w, http.StatusForbidden, err.Error())
+	default:
+		rest.InternalError(w, err)
+	}
+}
+
+type runRequest struct {
+	Runner string `json:"runner"`
+}
+
+// Run handles POST /api/inbox/{id}/watch: a watch of a closed item now.
+func (h *Handler) Run(w http.ResponseWriter, r *http.Request) {
+	var req runRequest
+	if r.ContentLength > 0 {
+		if err := rest.DecodeJSON(w, r, &req); err != nil {
+			rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	run, err := h.service.RunNow(r.Context(), r.PathValue("id"), req.Runner, rest.Via(r))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusCreated, map[string]any{"run_id": run.ID, "runner": run.Runner})
+}
+
+// Item handles GET /api/inbox/{id}/watch: the watcher's runs,
+// observations and proposals for an item.
+func (h *Handler) Item(w http.ResponseWriter, r *http.Request) {
+	v, err := h.service.ForItem(r.Context(), r.PathValue("id"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, v)
+}
+
+// List handles GET /api/watch/proposals?workspace_id=&state=.
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	ps, err := h.service.List(r.Context(), r.URL.Query().Get("workspace_id"), r.URL.Query().Get("state"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"proposals": ps})
+}
+
+type decideRequest struct {
+	Note string `json:"note"`
+}
+
+// Accept handles POST /api/watch/proposals/{id}/accept.
+func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) { h.decide(w, r, h.service.Accept) }
+
+// Dismiss handles POST /api/watch/proposals/{id}/dismiss.
+func (h *Handler) Dismiss(w http.ResponseWriter, r *http.Request) { h.decide(w, r, h.service.Dismiss) }
+
+func (h *Handler) decide(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, id, note, via string) (*Proposal, error)) {
+	var req decideRequest
+	if r.ContentLength > 0 {
+		if err := rest.DecodeJSON(w, r, &req); err != nil {
+			rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	p, err := fn(r.Context(), r.PathValue("id"), req.Note, rest.Via(r))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, p)
+}

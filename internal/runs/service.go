@@ -258,6 +258,13 @@ func (s *Service) Queue(ctx context.Context, in QueueInput) (*Run, error) {
 			return nil, fmt.Errorf("%w: a second opinion needs a runner and the head it reviews", ErrInvalidInput)
 		}
 		in.Single = true
+	case StageWatch:
+		// Advisory and explicit like a second opinion: the runner comes
+		// from the watcher's settings, never routed or grouped.
+		if strings.TrimSpace(in.Runner) == "" {
+			return nil, fmt.Errorf("%w: a watch needs a runner (watch.runner, or a review runner)", ErrInvalidInput)
+		}
+		in.Single = true
 	case StageBranchReview:
 		// Routed like the review stage, so a branch is reviewed the way an
 		// implementation would be: the review panel (each member with its
@@ -919,6 +926,11 @@ func (s *Service) retry(ctx context.Context, id string, in ReportInput, leaseTok
 // failures are recorded on the run (the worker's report stays truthful
 // about the stage; the chain outcome lands in fail_reason for diagnosis).
 func (s *Service) chain(ctx context.Context, run *Run, in ReportInput) {
+	// A watch's result was recorded with the report; it never moves the
+	// item.
+	if run.Stage == StageWatch {
+		return
+	}
 	// A second opinion only adds a section; it never moves the item.
 	if run.Stage == StageSecondOpinion {
 		s.secondOpinionDone(ctx, run, in)
@@ -1091,7 +1103,7 @@ func (s *Service) ResumeItem(ctx context.Context, itemID, planRevID, baseSHA str
 		return err
 	}
 	for i := range runs {
-		if runs[i].Stage == StageSecondOpinion { // advisory: resumes on its own, never with an amendment
+		if runs[i].Stage == StageSecondOpinion || runs[i].Stage == StageWatch { // advisory: resumes on its own, never with an amendment
 			continue
 		}
 		_ = s.storage.Resume(ctx, runs[i].ID, runs[i].WorkerID, s.lease, strings.TrimSpace(planRevID), strings.TrimSpace(baseSHA), s.now().UTC())

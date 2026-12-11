@@ -243,3 +243,44 @@ func TestWorkerKeyFlag(t *testing.T) {
 		t.Fatalf("an ordinary key again: %+v %v", k, err)
 	}
 }
+
+func TestKeyPerson(t *testing.T) {
+	st := testStorage(t)
+	svc := NewService(st)
+	ctx := context.Background()
+	seedWorkspace(t, st, "ws-a")
+
+	k, err := svc.Create(ctx, CreateInput{Name: "laptop", Workspaces: []string{"ws-a"}, Person: "  Ann  "})
+	if err != nil || k.Key.Person != "Ann" {
+		t.Fatalf("create with a person: %+v %v", k, err)
+	}
+	if info, _ := st.LookupKey(ctx, auth.HashKey(k.Secret)); info == nil || info.Person != "Ann" {
+		t.Fatalf("lookup carries the person: %+v", info)
+	}
+	other := "Bea"
+	if u, err := svc.Update(ctx, k.Key.ID, UpdateInput{Person: &other}); err != nil || u.Person != "Bea" {
+		t.Fatalf("change the person: %+v %v", u, err)
+	}
+	// Another edit leaves it alone; "" clears it.
+	name := "laptop-2"
+	if u, err := svc.Update(ctx, k.Key.ID, UpdateInput{Name: &name}); err != nil || u.Person != "Bea" {
+		t.Fatalf("an unrelated edit: %+v %v", u, err)
+	}
+	none := ""
+	if u, err := svc.Update(ctx, k.Key.ID, UpdateInput{Person: &none}); err != nil || u.Person != "" {
+		t.Fatalf("clear the person: %+v %v", u, err)
+	}
+	if listed, _ := svc.List(ctx); len(listed) != 1 || listed[0].Person != "" {
+		t.Fatalf("listing: %+v", listed)
+	}
+	bad := "two\nlines"
+	if _, err := svc.Update(ctx, k.Key.ID, UpdateInput{Person: &bad}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a two-line person: %v", err)
+	}
+	if _, err := svc.Create(ctx, CreateInput{Name: "x", Workspaces: []string{"ws-a"}, Person: strings.Repeat("a", MaxPersonLen+1)}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a long person: %v", err)
+	}
+	if _, err := svc.Create(ctx, CreateInput{Name: "y", Workspaces: []string{"ws-a"}, Person: "Root"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("the reserved person root: %v", err)
+	}
+}

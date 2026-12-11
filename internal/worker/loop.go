@@ -379,6 +379,9 @@ func PhaseAdmissible(itemStatus, stage string) bool {
 		return itemStatus == "in_review" || itemStatus == "blocked"
 	case "branch_review":
 		return itemStatus == "queued" || itemStatus == "implementing"
+	case "watch":
+		// The watcher reads closed items only.
+		return itemStatus == "done" || itemStatus == "discarded"
 	}
 	return false
 }
@@ -586,7 +589,8 @@ func (w *Worker) execute(ctx context.Context, run *Run) {
 // every stage fetches into it. The back-offs between attempts and after a
 // quota pause run without it.
 func (w *Worker) runStage(ctx context.Context, run *Run, log *slog.Logger) error {
-	if repo := w.repo(run.WorkspaceID); repo != nil && repo.Checkout == checkoutBranch {
+	// A watch reads the record only: it never touches the clone.
+	if repo := w.repo(run.WorkspaceID); repo != nil && repo.Checkout == checkoutBranch && run.Stage != "watch" {
 		release, err := w.holdClone(ctx, repo, log)
 		if err != nil {
 			return err
@@ -606,6 +610,8 @@ func (w *Worker) runStage(ctx context.Context, run *Run, log *slog.Logger) error
 		return w.stageCompare(ctx, run, log)
 	case "synthesize":
 		return w.stageSynthesize(ctx, run, log)
+	case "watch":
+		return w.stageWatch(ctx, run, log)
 	}
 	return fmt.Errorf("unknown stage %q", run.Stage)
 }
@@ -804,7 +810,12 @@ func (w *Worker) agentRun(dir, prompt, schema string, tools []string, timeout ti
 	w.grants[run.ID] = prof.Grants()
 	mcpConfig, withSkopos := w.mcpConfigFor(run, runner)
 	if withSkopos {
-		tools = append(slices.Clone(tools), skoposTools(phase)...)
+		// A watch runs with the review profile but has tools of its own.
+		toolPhase := phase
+		if run.Stage == "watch" {
+			toolPhase = "watch"
+		}
+		tools = append(slices.Clone(tools), skoposTools(toolPhase)...)
 	}
 	ar := AgentRun{
 		Bin: w.cfg.RunnerBin(runner), Dir: dir, Prompt: prompt, Runner: runner, Model: account.Model, Effort: account.Effort,

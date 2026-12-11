@@ -63,6 +63,7 @@ func keyCreateCmd() *cli.Command {
 			&cli.BoolFlag{Name: "delegate", Usage: "Let the key name the person it acts for (X-Skopos-On-Behalf-Of; an integration recording people's decisions)"},
 			&cli.BoolFlag{Name: "admin", Usage: "Grant the admin permission (change policy and configuration within the key's scope; never for agent or worker keys)"},
 			&cli.BoolFlag{Name: "worker", Usage: "A pipeline worker's key: the only kind that is given the credentials the server holds for runs (a workspace's MCP servers). Not with --approver or --admin"},
+			&cli.StringFlag{Name: "person", Usage: "Who the key belongs to: the person its captured prompts are recorded under (skopos capture)"},
 			&cli.StringFlag{Name: "preset", Usage: "Limit the key to a capability preset (agent: MCP only — code read, blackboard and plans write; integration: REST — inbox write, plans and runs read)"},
 			&cli.StringSliceFlag{Name: "capability", Usage: "Limit the key to these capabilities (rest, mcp, <area>:read|write; repeat or comma-separate); none = full access"},
 		),
@@ -84,6 +85,9 @@ func keyCreateCmd() *cli.Command {
 			if len(groups) > 0 {
 				body["groups"] = groups
 			}
+			if person := strings.TrimSpace(cmd.GetString("person")); person != "" {
+				body["person"] = person
+			}
 			if preset := strings.TrimSpace(cmd.GetString("preset")); preset != "" {
 				body["preset"] = preset
 			}
@@ -96,7 +100,7 @@ func keyCreateCmd() *cli.Command {
 			}
 			fmt.Println("API key created — store it now, it is shown only once:")
 			fmt.Printf("  %s\n", result.Secret)
-			label := scopeLabel(result.Key) + permissionsLabel(result.Key.Approver, result.Key.Delegate, result.Key.Admin, result.Key.Worker)
+			label := scopeLabel(result.Key) + permissionsLabel(result.Key.Approver, result.Key.Delegate, result.Key.Admin, result.Key.Worker) + personLabel(result.Key.Person)
 			fmt.Printf("  id: %s  name: %s  scope: %s\n", result.Key.ID, result.Key.Name, label)
 			if len(result.Key.Groups) > 0 {
 				fmt.Printf("  groups: %s\n", strings.Join(result.Key.Groups, ", "))
@@ -130,7 +134,7 @@ func keyListCmd() *cli.Command {
 				if k.Capabilities != nil {
 					caps = "  [" + capabilitiesLabel(k.Capabilities) + "]"
 				}
-				fmt.Printf("%s  %-20s %-17s %s%s%s%s\n", k.ID, k.Name, k.Prefix, scopeLabel(k), permissionsLabel(k.Approver, k.Delegate, k.Admin, k.Worker), caps, status)
+				fmt.Printf("%s  %-20s %-17s %s%s%s%s%s\n", k.ID, k.Name, k.Prefix, scopeLabel(k), permissionsLabel(k.Approver, k.Delegate, k.Admin, k.Worker), personLabel(k.Person), caps, status)
 			}
 			return nil
 		},
@@ -243,6 +247,7 @@ func keyEditCmd() *cli.Command {
 			&cli.BoolFlag{Name: "no-admin", Usage: "Remove the admin permission"},
 			&cli.BoolFlag{Name: "worker", Usage: "Make it a worker key (given the credentials the server holds for runs; not with approver or admin)"},
 			&cli.BoolFlag{Name: "no-worker", Usage: "Make it an ordinary key again"},
+			&cli.StringFlag{Name: "person", Usage: "Who the key belongs to (- = no one)"},
 			&cli.StringFlag{Name: "preset", Usage: "Set the key's capabilities to a preset (joined with --capability)"},
 			&cli.StringSliceFlag{Name: "capability", Usage: "Set the key's capabilities (replaces the current list)"},
 			&cli.BoolFlag{Name: "full-access", Usage: "Remove every capability limit"},
@@ -291,6 +296,13 @@ func keyEditCmd() *cli.Command {
 			case cmd.GetBool("worker"):
 				body["worker"] = true
 			}
+			switch person := strings.TrimSpace(cmd.GetString("person")); person {
+			case "":
+			case "-":
+				body["person"] = ""
+			default:
+				body["person"] = person
+			}
 			switch {
 			case cmd.GetBool("full-access"):
 				body["capabilities"] = []string{}
@@ -303,13 +315,13 @@ func keyEditCmd() *cli.Command {
 				}
 			}
 			if len(body) == 0 {
-				return fmt.Errorf("nothing to edit: pass --name, --workspace, --group, --approver, --delegate, --admin, --worker, --all-workspaces, --preset, --capability or --full-access")
+				return fmt.Errorf("nothing to edit: pass --name, --workspace, --group, --approver, --delegate, --admin, --worker, --person, --all-workspaces, --preset, --capability or --full-access")
 			}
 			var key apikeys.Key
 			if err := keysCall(ctx, cmd, http.MethodPatch, "/api/keys/"+id, body, &key); err != nil {
 				return err
 			}
-			label := scopeLabel(key) + permissionsLabel(key.Approver, key.Delegate, key.Admin, key.Worker)
+			label := scopeLabel(key) + permissionsLabel(key.Approver, key.Delegate, key.Admin, key.Worker) + personLabel(key.Person)
 			fmt.Printf("updated %s  name: %s  scope: %s\n", key.ID, key.Name, label)
 			if len(key.Groups) > 0 {
 				fmt.Printf("  groups: %s\n", strings.Join(key.Groups, ", "))
@@ -459,6 +471,14 @@ func capabilitiesLabel(caps []string) string {
 		return "none"
 	}
 	return strings.Join(caps, ", ")
+}
+
+// personLabel names who a key belongs to ("" when no one).
+func personLabel(person string) string {
+	if person == "" {
+		return ""
+	}
+	return "  [person " + person + "]"
 }
 
 // permissionsLabel marks a key's workflow permissions in listings.

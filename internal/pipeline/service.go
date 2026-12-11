@@ -141,6 +141,8 @@ type resolved struct {
 	secondSource string
 	needs        []string
 	needsSource  string
+	watch        *WatchSettings
+	watchSource  string
 	groups       []GroupRef
 	conflicts    []string
 }
@@ -224,6 +226,20 @@ func (s *Service) resolve(ctx context.Context, ws string) (*resolved, error) {
 	} else if len(needsSetters) > 1 {
 		r.conflicts = append(r.conflicts, fmt.Sprintf("the stages an item's labels bind are set by groups %s; using %s", strings.Join(needsSetters, ", "), needsSetters[0]))
 	}
+	var watchSetters []string
+	for i, g := range groups {
+		if gsets[i].Watch != nil {
+			if len(watchSetters) == 0 {
+				r.watch, r.watchSource = gsets[i].Watch, "group:"+g.Name
+			}
+			watchSetters = append(watchSetters, g.Name)
+		}
+	}
+	if own.Watch != nil {
+		r.watch, r.watchSource = own.Watch, KindWorkspace
+	} else if len(watchSetters) > 1 {
+		r.conflicts = append(r.conflicts, fmt.Sprintf("the watcher's settings are set by groups %s; using %s", strings.Join(watchSetters, ", "), watchSetters[0]))
+	}
 	return r, nil
 }
 
@@ -249,7 +265,8 @@ func (s *Service) Get(ctx context.Context, kind, id string) (*View, error) {
 	v := &View{OwnerKind: kind, OwnerID: id, Own: r.own, Effective: r.effective,
 		EffectiveAgentsDefault: r.agents, AgentsDefaultSource: r.agentsSource, Groups: r.groups, Conflicts: r.conflicts,
 		EffectiveSecondOpinionRunner: r.second, SecondOpinionSource: r.secondSource,
-		EffectiveNeedsStages: r.needs, NeedsStagesSource: r.needsSource}
+		EffectiveNeedsStages: r.needs, NeedsStagesSource: r.needsSource,
+		EffectiveWatch: r.watch, WatchSource: r.watchSource}
 	if able, err := s.storage.Indexable(ctx, id, s.now().Add(-indexableWindow).UnixMilli()); err == nil {
 		v.IndexableBy = able
 	}
@@ -453,6 +470,15 @@ func (s *Service) checkGroupConflicts(ctx context.Context, groupID string, next 
 			return err
 		}
 	}
+	if next.Watch != nil {
+		setters, err := s.storage.GroupsSettingWatch(ctx)
+		if err != nil {
+			return err
+		}
+		if err := check("watcher's settings", setters); err != nil {
+			return err
+		}
+	}
 	if next.AgentsDefault != "" {
 		setters, err := s.storage.GroupsSettingAgentsDefault(ctx)
 		if err != nil {
@@ -523,6 +549,9 @@ func diff(before, after Settings) string {
 	}
 	if b, a := strings.Join(before.NeedsStages, ","), strings.Join(after.NeedsStages, ","); b != a {
 		parts = append(parts, fmt.Sprintf("stages an item's labels bind: %s → %s", orDefault(b), orDefault(a)))
+	}
+	if b, a := describeWatch(before.Watch), describeWatch(after.Watch); b != a {
+		parts = append(parts, fmt.Sprintf("watcher: %s → %s", b, a))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -615,6 +644,40 @@ func (s *Service) SecondOpinionRunner(ctx context.Context, ws string) string {
 		return ""
 	}
 	return r.second
+}
+
+// Watch is a workspace's watcher settings in force (nil = none set: off)
+// and the runner a watch uses: the setting's, else the workspace's first
+// review runner. Internal (no scope check).
+func (s *Service) Watch(ctx context.Context, ws string) (*WatchSettings, string, error) {
+	r, err := s.resolve(ctx, ws)
+	if err != nil {
+		return nil, "", err
+	}
+	runner := ""
+	if r.watch != nil {
+		runner = r.watch.Runner
+	}
+	if runner == "" {
+		if st, ok := r.effective[runs.StageReview]; ok && len(st.Members) > 0 {
+			runner = st.Members[0].Runner
+		}
+	}
+	return r.watch, runner, nil
+}
+
+func describeWatch(w *WatchSettings) string {
+	if w == nil {
+		return "not set"
+	}
+	out := w.Mode
+	if w.Runner != "" {
+		out += " on " + w.Runner
+	}
+	if w.BudgetUSD > 0 {
+		out += fmt.Sprintf(", $%.2f a day", w.BudgetUSD)
+	}
+	return out
 }
 
 // DropOrphans removes settings of deleted workspaces and groups (startup).

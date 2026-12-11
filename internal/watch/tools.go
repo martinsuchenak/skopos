@@ -1,0 +1,210 @@
+package watch
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/itemreport"
+	"github.com/martinsuchenak/skopos/internal/qa"
+	"github.com/martinsuchenak/skopos/internal/runs"
+)
+
+// Reads are what the watch tools read through (wired by serve).
+type Reads struct {
+	Report    func(ctx context.Context, itemID string) (*itemreport.Report, error)
+	Log       func(ctx context.Context, runID string, after int64) (*runs.LogPage, error)
+	Questions func(ctx context.Context, f qa.Filter) ([]qa.Row, error)
+}
+
+// SetReads wires the watch tools' reads.
+func (s *Service) SetReads(r Reads) { s.reads = r }
+
+// Bounds on what one tool call returns.
+const (
+	MaxLogBytes     = 64 << 10
+	maxHistoryRows  = 60
+	historyWindow   = 400 * 24 * time.Hour
+	maxHistoryQuery = 200
+)
+
+// watchRun is the calling watch run, or ErrNotWatchRun: the watch tools
+// answer only a watch run, and only about its own item and workspace.
+func watchRun(ctx context.Context) (*auth.RunIdentity, error) {
+	p := auth.PrincipalFromContext(ctx)
+	if p == nil || p.Run == nil || p.Run.Stage != runs.StageWatch {
+		return nil, ErrNotWatchRun
+	}
+	return p.Run, nil
+}
+
+// internal is the context the watch tools read with once they know the
+// caller is a watch run: the reads below are limited to its item and
+// workspace by this file, not by the run token's capabilities.
+func internal(ctx context.Context) context.Context { return auth.WithPrincipal(ctx, nil) }
+
+// Record is the watch_record tool: the run's item's report.
+func (s *Service) Record(ctx context.Context) (*itemreport.Report, error) {
+	run, err := watchRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.reads.Report == nil {
+		return nil, fmt.Errorf("%w: the item report is not available", ErrNotFound)
+	}
+	return s.reads.Report(internal(ctx), run.ItemID)
+}
+
+// RunLog is the watch_run_log tool: lines of one of the item's runs,
+// numbered from 1, either a range (from..to) or those containing pattern
+// (case ignored), at most MaxLogBytes.
+func (s *Service) RunLog(ctx context.Context, runID string, from, to int, pattern string) (string, error) {
+	run, err := watchRun(ctx)
+	if err != nil {
+		return "", err
+	}
+	runID = strings.TrimSpace(runID)
+	var item string
+	if err := s.db.QueryRowContext(ctx, `SELECT item_id FROM runs WHERE id = ?`, runID).Scan(&item); err != nil || item != run.ItemID {
+		return "", fmt.Errorf("%w: run %s is not one of this item's runs", ErrNotFound, runID)
+	}
+	if s.reads.Log == nil {
+		return "", fmt.Errorf("%w: run logs are not available", ErrNotFound)
+	}
+	if from < 1 {
+		from = 1
+	}
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	var b strings.Builder
+	n, total, after := 0, 0, int64(0)
+	cut := false
+	for {
+		page, err := s.reads.Log(internal(ctx), runID, after)
+		if err != nil {
+			return "", err
+		}
+		for _, r := range page.Records {
+			n++
+			total = n
+			if cut || n < from || (to > 0 && n > to) {
+				continue
+			}
+			if pattern != "" && !strings.Contains(strings.ToLower(r.Msg), pattern) {
+				continue
+			}
+			line := fmt.Sprintf("%d\t%s\t%s\n", n, r.Src, r.Msg)
+			if b.Len()+len(line) > MaxLogBytes {
+				cut = true
+				continue
+			}
+			b.WriteString(line)
+		}
+		if !page.More || page.Cursor == after {
+			break
+		}
+		after = page.Cursor
+	}
+	if b.Len() == 0 {
+		fmt.Fprintf(&b, "(no lines match; the log has %d lines)\n", total)
+	}
+	if cut {
+		fmt.Fprintf(&b, "(cut at %d KB; the log has %d lines — ask for a narrower range)\n", MaxLogBytes>>10, total)
+	}
+	return b.String(), nil
+}
+
+// History is the watch_history tool: the workspace's earlier record —
+// questions and their answers, findings and whether they were waived, and
+// earlier watch proposals with what became of them — whose text contains
+// query (case ignored; "" = the newest), from the last 400 days.
+type History struct {
+	Questions []HistoryQuestion `json:"questions"`
+	Findings  []HistoryFinding  `json:"findings"`
+	Proposals []Proposal        `json:"proposals"`
+}
+
+type HistoryQuestion struct {
+	ItemID   string `json:"item_id"`
+	Question string `json:"question"`
+	Answer   string `json:"answer,omitempty"`
+	State    string `json:"state"`
+	Asker    string `json:"asker,omitempty"`
+}
+
+type HistoryFinding struct {
+	ItemID   string    `json:"item_id"`
+	Stage    string    `json:"stage"`
+	Focus    string    `json:"focus,omitempty"`
+	Severity string    `json:"severity"`
+	Text     string    `json:"text"`
+	Waived   bool      `json:"waived,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+func (s *Service) History(ctx context.Context, query string) (*History, error) {
+	run, err := watchRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query = strings.ToLower(oneLine(query, maxHistoryQuery))
+	since := s.now().Add(-historyWindow)
+	h := &History{Questions: []HistoryQuestion{}, Findings: []HistoryFinding{}, Proposals: []Proposal{}}
+	if s.reads.Questions != nil {
+		rows, err := s.reads.Questions(internal(ctx), qa.Filter{WorkspaceID: run.WorkspaceID, From: since})
+		if err != nil {
+			return nil, err
+		}
+		for i := len(rows) - 1; i >= 0 && len(h.Questions) < maxHistoryRows; i-- {
+			r := rows[i]
+			answer := r.Answer
+			if answer == "" {
+				answer = r.OptionText
+			}
+			if query != "" && !strings.Contains(strings.ToLower(r.Question+" "+answer), query) {
+				continue
+			}
+			h.Questions = append(h.Questions, HistoryQuestion{ItemID: r.ItemID, Question: r.Question, Answer: answer, State: r.State, Asker: r.Asker})
+		}
+	}
+	like := "%" + likeEscape(query) + "%"
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT f.item_id, f.stage, f.focus, f.severity, f.text, f.created_ms,
+			EXISTS (SELECT 1 FROM finding_updates u WHERE u.finding_id = f.id AND u.kind = 'waived')
+		FROM review_findings f
+		WHERE f.workspace_id = ? AND f.created_ms >= ? AND lower(f.text) LIKE ? ESCAPE '\'
+		ORDER BY f.created_ms DESC LIMIT ?`, run.WorkspaceID, since.UnixMilli(), like, maxHistoryRows)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var f HistoryFinding
+		var ms int64
+		if err := rows.Scan(&f.ItemID, &f.Stage, &f.Focus, &f.Severity, &f.Text, &ms, &f.Waived); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		f.At = time.UnixMilli(ms).UTC()
+		h.Findings = append(h.Findings, f)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	props, err := s.proposals(ctx, `WHERE p.workspace_id = ? AND p.created_ms >= ? AND lower(p.name || ' ' || p.change || ' ' || p.why) LIKE ? ESCAPE '\'`,
+		run.WorkspaceID, since.UnixMilli(), like)
+	if err != nil {
+		return nil, err
+	}
+	if len(props) > maxHistoryRows {
+		props = props[:maxHistoryRows]
+	}
+	h.Proposals = props
+	return h, nil
+}
+
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}

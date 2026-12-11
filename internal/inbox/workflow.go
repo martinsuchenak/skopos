@@ -893,7 +893,7 @@ func (s *Service) qaAsked(ctx context.Context, item *Item) string {
 	}
 	var round []RunSummary
 	for _, r := range runs {
-		if r.Stage == "second_opinion" {
+		if r.Stage == "second_opinion" || r.Stage == "watch" {
 			continue
 		}
 		if len(round) == 0 {
@@ -1266,7 +1266,7 @@ func (s *Service) hasPausedRun(ctx context.Context, itemID string) bool {
 		return false
 	}
 	for _, r := range runs {
-		if r.Status == "paused" && r.Stage != "second_opinion" {
+		if r.Status == "paused" && r.Stage != "second_opinion" && r.Stage != "watch" {
 			return true
 		}
 	}

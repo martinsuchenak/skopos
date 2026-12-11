@@ -125,7 +125,8 @@ actually use skopos (opt out with `--no-hooks`):
 - **UserPromptSubmit** — keyword extraction from the prompt; for
   exploration-shaped questions, pre-fetches matching symbols from the index
   (3-minute dedup cache) and injects them as context; every 10 turns a
-  checkpoint reminds the agent to record findings to the blackboard
+  checkpoint reminds the agent to record findings to the blackboard; with
+  capture on, the prompt goes to the server ([below](#capturing-your-corrections))
 - **PreToolUse (Grep/Agent/Bash)** — nudges symbol-shaped greps and Explore
   dispatches toward `code_*` tools; literal-string and exhaustive greps are
   left alone
@@ -140,6 +141,42 @@ local-only mode — no server, so no MCP exists — they steer agents to the
 CLI through Bash (`skopos search/symbol/who-calls/impact`) instead, and say
 so explicitly. The ready-guard also adapts: a hook stays silent whenever
 the index is unreachable in the active mode.
+
+### Capturing your corrections
+
+When you steer an agent by hand ("no, not like that", "always run the
+checks first"), the correction usually ends with the session. With capture
+on, the prompt hook sends every prompt you type to the server, with the
+end of the agent's message it answered. These captures are the record a
+later step distils into preferences you confirm; nothing acts on them yet.
+
+Capture is off until you switch it on, per machine:
+
+```toml
+[client]
+capture = true
+```
+
+or `SKOPOS_CAPTURE=1` in the agent's environment (`SKOPOS_CAPTURE=0` turns
+it off for one session). A prompt that starts with `#nocapture` is never
+sent.
+
+A capture is recorded under a **person**: the key's, set by root with
+`skopos key create --person <name>` or `skopos key edit <id> --person
+<name>`; root's is `server.owner` (`root` when unset, a name no key may
+take). A key that names no
+person, a worker key and a run's token are refused. Before a capture is
+stored, the server masks what reads as a credential (tokens of known
+shapes, `Bearer` values, values of password-, token- and key-named
+settings, passwords in URLs, private keys, long random words). Captures are
+kept `cleanup.captures_days` (90 days), readable by their person and by
+root only:
+
+```sh
+skopos capture list --since 7d          # your captures, newest first
+skopos capture forget --id <capture>    # delete one
+skopos capture forget --all             # delete all of yours
+```
 
 ## 6. Housekeeping
 

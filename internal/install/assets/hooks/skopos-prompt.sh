@@ -7,6 +7,15 @@ source "$SCRIPT_DIR/skopos-common.sh"
 skopos_hook_ready || exit 0
 
 INPUT=$(cat)
+
+# Capture: the operator's own words go to skopos when capture is switched on
+# (client.capture = true, or SKOPOS_CAPTURE=1); `skopos capture hook` checks
+# that itself and sends nothing otherwise. In the background, silent: the
+# prompt never waits on it.
+if skopos_hook_is_remote; then
+  (printf '%s' "$INPUT" | skopos capture hook --agent "$(skopos_hook_agent_type)" >/dev/null 2>&1 &)
+fi
+
 PROMPT=$(echo "$INPUT" | jq -r '.user_prompt // .prompt // empty')
 [ ${#PROMPT} -lt 10 ] && exit 0
 

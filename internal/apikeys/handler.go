@@ -49,6 +49,7 @@ type createRequest struct {
 	Delegate   bool     `json:"delegate"`
 	Admin      bool     `json:"admin"`
 	Worker     bool     `json:"worker"`
+	Person     string   `json:"person"`
 	// Capabilities and/or a preset limit the key; neither = full access.
 	Capabilities []string `json:"capabilities"`
 	Preset       string   `json:"preset"`
@@ -71,6 +72,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Delegate:     req.Delegate,
 		Admin:        req.Admin,
 		Worker:       req.Worker,
+		Person:       req.Person,
 		Capabilities: req.Capabilities,
 		Preset:       req.Preset,
 	})
@@ -111,6 +113,7 @@ type updateRequest struct {
 	Delegate   *bool     `json:"delegate"`
 	Admin      *bool     `json:"admin"`
 	Worker     *bool     `json:"worker"`
+	Person     *string   `json:"person"`
 	// Capabilities: absent = unchanged, [] = full access. Preset joins it.
 	Capabilities *[]string `json:"capabilities"`
 	Preset       string    `json:"preset"`
@@ -126,7 +129,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	input := UpdateInput{Name: req.Name, Approver: req.Approver, Delegate: req.Delegate, Admin: req.Admin, Worker: req.Worker, Capabilities: req.Capabilities, Preset: req.Preset}
+	input := UpdateInput{Name: req.Name, Approver: req.Approver, Delegate: req.Delegate, Admin: req.Admin, Worker: req.Worker, Person: req.Person, Capabilities: req.Capabilities, Preset: req.Preset}
 	if req.Workspaces != nil {
 		input.Workspaces = *req.Workspaces
 	}

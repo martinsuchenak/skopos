@@ -193,7 +193,7 @@ func runPrincipal(stage string) *auth.Principal {
 // mark plan steps.
 func TestRunPrincipalTools(t *testing.T) {
 	h := toolsE2E(t)
-	for _, stage := range []string{"plan", "implement", "review"} {
+	for _, stage := range []string{"plan", "implement", "review", "watch"} {
 		got := map[string]bool{}
 		for _, n := range listedTools(t, h, runPrincipal(stage)) {
 			got[n] = true
@@ -261,6 +261,11 @@ func TestRunToolsMatchWorker(t *testing.T) {
 		}
 		if stage == "implement" {
 			for n := range runImplementTools {
+				got[n] = true
+			}
+		}
+		if stage == "watch" {
+			for n := range runWatchTools {
 				got[n] = true
 			}
 		}

@@ -20,6 +20,9 @@ type Key struct {
 	// holds for runs are handed out only to such a key; it never holds
 	// approver or admin.
 	Worker bool `json:"worker"`
+	// Person: who the key belongs to ("" = no one named). Captures of the
+	// operator's words in hands-on sessions are recorded under it.
+	Person string `json:"person"`
 	// Capabilities limit the key's surfaces and areas (internal/auth
 	// capabilities.go); null = full access.
 	Capabilities []string   `json:"capabilities"`

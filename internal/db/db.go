@@ -93,6 +93,11 @@ func RunMigrations(db *sql.DB) error {
 	if err := ensureColumn(db, "api_keys", "worker", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	// person: who the key belongs to ('' = no one named) — what a capture
+	// of the operator's own words is recorded under.
+	if err := ensureColumn(db, "api_keys", "person", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := ensureColumn(db, "runs", "lease_token_hash", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -277,6 +282,10 @@ func RunMigrations(db *sql.DB) error {
 		return err
 	}
 	// Default second-opinion runner per workspace/group (NULL = none).
+	// watch: the watcher's settings as JSON (mode, runner, budget_usd).
+	if err := ensureColumn(db, "pipeline_defaults", "watch", "TEXT"); err != nil {
+		return err
+	}
 	if err := ensureColumn(db, "pipeline_defaults", "second_opinion_runner", "TEXT"); err != nil {
 		return err
 	}

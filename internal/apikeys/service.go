@@ -81,10 +81,11 @@ type CreateInput struct {
 	Workspaces    []string // exact ids, or a single "*" for all workspaces
 	Groups        []string // group names or ids (docs/design/agent-pipeline.md §3)
 	AllWorkspaces bool
-	Approver      bool // may perform human-only workflow actions (agent-pipeline §2); root-only to grant
-	Delegate      bool // may name the person it acts for (X-Skopos-On-Behalf-Of)
-	Admin         bool // may change policy and configuration within its scope (auth.RequireAdmin*)
-	Worker        bool // a pipeline worker's key: may be handed the credentials the server holds for runs
+	Approver      bool   // may perform human-only workflow actions (agent-pipeline §2); root-only to grant
+	Delegate      bool   // may name the person it acts for (X-Skopos-On-Behalf-Of)
+	Admin         bool   // may change policy and configuration within its scope (auth.RequireAdmin*)
+	Worker        bool   // a pipeline worker's key: may be handed the credentials the server holds for runs
+	Person        string // who the key belongs to ("" = no one named)
 	// Capabilities limit the key (internal/auth capabilities.go); Preset
 	// names a set in auth.Presets, joined with Capabilities. Neither = full
 	// access.
@@ -218,6 +219,10 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*CreateResult,
 	if err != nil {
 		return nil, err
 	}
+	person, err := NormalizePerson(input.Person)
+	if err != nil {
+		return nil, err
+	}
 	secret, err := GenerateSecret()
 	if err != nil {
 		return nil, err
@@ -232,6 +237,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*CreateResult,
 		Delegate:      input.Delegate,
 		Admin:         input.Admin,
 		Worker:        input.Worker,
+		Person:        person,
 		Capabilities:  capabilities,
 		Workspaces:    workspaces,
 		Groups:        groupNames,
@@ -290,6 +296,7 @@ type UpdateInput struct {
 	Delegate   *bool    // nil = unchanged
 	Admin      *bool    // nil = unchanged
 	Worker     *bool    // nil = unchanged
+	Person     *string  // nil = unchanged; "" = no one
 	// Capabilities: nil = unchanged; [] = full access; otherwise the new
 	// list. Preset (if set) is joined with it.
 	Capabilities *[]string
@@ -424,7 +431,13 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput) (*Ke
 	if err := workerAlone(worker, approver, admin); err != nil {
 		return nil, err
 	}
-	if err := s.storage.Update(ctx, id, name, all, approver, delegate, admin, worker, capabilities, workspaces, groupIDs); err != nil {
+	person := existing.Person
+	if input.Person != nil {
+		if person, err = NormalizePerson(*input.Person); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.storage.Update(ctx, id, name, person, all, approver, delegate, admin, worker, capabilities, workspaces, groupIDs); err != nil {
 		return nil, err
 	}
 	// A scope or capability change re-shapes what the key's open SSE
@@ -865,4 +878,25 @@ func (s *Service) ResolveScope(ctx context.Context, keyID string) (*ScopeResolut
 		res.Groups = []Group{}
 	}
 	return res, nil
+}
+
+// MaxPersonLen bounds a key's person.
+const MaxPersonLen = 100
+
+// NormalizePerson checks the person a key belongs to: one line, trimmed,
+// at most MaxPersonLen bytes ("" = no one).
+func NormalizePerson(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if len(p) > MaxPersonLen {
+		return "", fmt.Errorf("%w: person is longer than %d bytes", ErrInvalidInput, MaxPersonLen)
+	}
+	if strings.ContainsAny(p, "\r\n\t") {
+		return "", fmt.Errorf("%w: person must be one line", ErrInvalidInput)
+	}
+	// "root" is root's person when the server names no owner: a key named
+	// so would read root's captures.
+	if strings.EqualFold(p, "root") {
+		return "", fmt.Errorf("%w: person \"root\" is reserved (set server.owner to name root's person)", ErrInvalidInput)
+	}
+	return p, nil
 }

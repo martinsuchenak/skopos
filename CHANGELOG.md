@@ -4,6 +4,36 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **The watcher.** An agent reads a closed item's record and proposes
+  changes. The record covers the brief, plans, questions, runs and their
+  logs, findings, your decisions and the pull request's outcome. The agent
+  writes observations and proposals for the repository (AGENTS.md, skills),
+  a focus brief, a workspace config field or a pipeline stage, each citing
+  the record. A proposal changes nothing until an approver accepts it.
+  Accepting a repository proposal opens a new inbox item; Dismiss records a
+  no. It runs by hand with **Run watch** in a closed item's preview
+  (`POST /api/inbox/{id}/watch`), or by itself when an item closes, with
+  the pipeline setting `watch` (Settings → Options, `skopos workspace|group
+  pipeline set --watch close`). Automatic watches run one at a time per
+  workspace, within a daily budget (default $5). Proposals:
+  `GET /api/watch/proposals`.
+- **Capturing your corrections in hands-on sessions.** With capture on
+  (`client.capture = true` or `SKOPOS_CAPTURE=1`), the Claude Code prompt
+  hook sends each prompt you type, with the end of the agent's message it
+  answered, to the server (`skopos capture hook`). Captures are recorded
+  under the key's person, with credential-like text masked, kept 90 days
+  (`cleanup.captures_days`) and readable by their person and root only
+  (`skopos capture list|forget`, `/api/captures`). A prompt starting with
+  `#nocapture` is never sent; run tokens and worker keys cannot capture.
+  They are the record for preferences you confirm later; nothing acts on
+  them yet.
+- **A person per API key**: `skopos key create|edit --person`, and
+  `server.owner` (`--owner`, `SKOPOS_OWNER`) for the root key.
+
 ## [0.53.1] — 2026-12-10
 
 ### Security

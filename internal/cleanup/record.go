@@ -39,7 +39,8 @@ const closedBefore = `(CASE WHEN i.status_since_ms IS NOT NULL THEN i.status_sin
 
 // deleteClosedItems deletes done and discarded items that closed before
 // cutoff, with the plans only they link to, in batches. An item still
-// waiting for its branch's outcome is held (outcomeHold).
+// waiting for its branch's outcome is held (outcomeHold), and so is one a
+// watch is reading.
 func (c *Cleaner) deleteClosedItems(ctx context.Context, cutoff, now time.Time) (items, plans int64, err error) {
 	for {
 		n, p, err := c.deleteItemBatch(ctx, cutoff, now)
@@ -66,6 +67,8 @@ func (c *Cleaner) deleteItemBatch(ctx context.Context, cutoff, now time.Time) (i
 		  AND NOT (i.status = 'done' AND COALESCE(i.status_since_ms, 0) > ?
 		       AND NOT EXISTS (SELECT 1 FROM item_outcomes o WHERE o.item_id = i.id)
 		       AND EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage = 'implement' AND r.status = 'succeeded' AND r.pr_url != ''))
+		  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage = 'watch'
+		       AND r.status IN ('queued', 'claimed', 'running', 'paused'))
 		LIMIT ?`,
 		cutoff.UnixMilli(), dbtime.Format(cutoff), now.Add(-outcomeHold).UnixMilli(), itemBatch)
 	if err != nil {

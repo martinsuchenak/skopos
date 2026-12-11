@@ -180,6 +180,9 @@ func Normalize(in Settings) (Settings, error) {
 		return out, err
 	}
 	out.NeedsStages = needs
+	if out.Watch, err = normalizeWatch(in.Watch); err != nil {
+		return out, err
+	}
 	for stage, st := range in.Stages {
 		stage = strings.ToLower(strings.TrimSpace(stage))
 		members := make([]runs.Member, 0, len(st.Members))
@@ -238,4 +241,29 @@ func FromPrefs(p *runs.WorkspacePrefs) Settings {
 		out.Stages[stage] = st
 	}
 	return out
+}
+
+// MaxWatchBudgetUSD bounds a day's budget for automatic watches.
+const MaxWatchBudgetUSD = 1000.0
+
+// normalizeWatch checks the watcher's settings (nil = not set).
+func normalizeWatch(in *WatchSettings) (*WatchSettings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := &WatchSettings{Mode: strings.ToLower(strings.TrimSpace(in.Mode)), Runner: strings.TrimSpace(in.Runner), BudgetUSD: in.BudgetUSD}
+	switch out.Mode {
+	case "":
+		out.Mode = WatchOff
+	case WatchOff, WatchClose:
+	default:
+		return nil, fmt.Errorf("%w: watch.mode must be off or close, not %q", ErrInvalidInput, in.Mode)
+	}
+	if out.Runner != "" && !reRunner.MatchString(out.Runner) {
+		return nil, fmt.Errorf("%w: watch.runner %q: letters, digits, '.', '_' or '-'", ErrInvalidInput, out.Runner)
+	}
+	if out.BudgetUSD < 0 || out.BudgetUSD > MaxWatchBudgetUSD {
+		return nil, fmt.Errorf("%w: watch.budget_usd must be between 0 (the default, $%.0f) and %.0f", ErrInvalidInput, DefaultWatchBudgetUSD, MaxWatchBudgetUSD)
+	}
+	return out, nil
 }

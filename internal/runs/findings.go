@@ -17,6 +17,9 @@ func (s *Service) SetFindings(fs *findings.Service) {
 	s.storage.findings = fs
 }
 
+// SetWatchRecorder wires the record of watch results (internal/watch).
+func (s *Service) SetWatchRecorder(w WatchRecorder) { s.storage.watch = w }
+
 func findingRun(r *Run) findings.Run {
 	return findings.Run{ID: r.ID, WorkspaceID: r.WorkspaceID, ItemID: r.ItemID, Stage: r.Stage,
 		Runner: r.Runner, Focus: r.Focus, HeadSHA: r.HeadSHA}

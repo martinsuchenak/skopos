@@ -385,14 +385,14 @@ func runsRepoCommands(stage string) bool {
 // of their own.
 func stagePhase(stage string) string {
 	switch stage {
-	case "second_opinion", "branch_review":
+	case "second_opinion", "branch_review", "watch":
 		return "review"
 	}
 	return stage
 }
 
 // executorStages are the run stages a worker reports executors for.
-var executorStages = []string{"plan", "implement", "review", "qa", "compare", "synthesize", "second_opinion", "branch_review"}
+var executorStages = []string{"plan", "implement", "review", "qa", "compare", "synthesize", "second_opinion", "branch_review", "watch"}
 
 // ExecutorFor identifies what contains a run of a stage (the run's stage:
 // plan, implement, review, qa, compare, synthesize, second_opinion,

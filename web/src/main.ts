@@ -117,7 +117,7 @@ type PolicyLayer = { source: string; rev: string; policy: { allow: PolicyRule[] 
 // Pipeline settings (which agents run each stage, per workspace or group).
 type PipeMember = { runner: string; focus?: string };
 type PipeStage = { members: PipeMember[]; policy?: string; early_exit?: boolean; timeout_ms?: number };
-type PipeView = { owner_kind: string; owner_id: string; indexable_by?: string[]; own: { stages: Record<string, PipeStage> | null; agents_default?: string; second_opinion_runner?: string; code_index?: boolean; needs_stages?: string[] }; effective?: Record<string, PipeStage & { source: string }>; effective_agents_default?: string; agents_default_source?: string; effective_second_opinion_runner?: string; second_opinion_source?: string; effective_needs_stages?: string[]; needs_stages_source?: string; groups?: { id: string; name: string }[]; conflicts?: string[]; unknown_runners?: string[]; policy?: { allow_all: boolean; rev?: string; layers: PolicyLayer[] }; policy_refused?: string[] };
+type PipeView = { owner_kind: string; owner_id: string; indexable_by?: string[]; own: { stages: Record<string, PipeStage> | null; agents_default?: string; second_opinion_runner?: string; code_index?: boolean; needs_stages?: string[]; watch?: PipeWatch }; effective?: Record<string, PipeStage & { source: string }>; effective_agents_default?: string; agents_default_source?: string; effective_second_opinion_runner?: string; second_opinion_source?: string; effective_needs_stages?: string[]; needs_stages_source?: string; effective_watch?: PipeWatch; watch_source?: string; groups?: { id: string; name: string }[]; conflicts?: string[]; unknown_runners?: string[]; policy?: { allow_all: boolean; rev?: string; layers: PolicyLayer[] }; policy_refused?: string[] };
 // One dialog row per stage. mode: own (set at this level, editable),
 // inherited (from a group; Override copies it here), unset.
 // A brief held on the server for a pipeline member's focus (no text in a
@@ -165,6 +165,14 @@ type MoreRow = { key: string; label: string; text: string; mono?: boolean; work?
 // One thing a run says it did (runs.WorkEntry): an implementation's
 // verification, a review's check, a QA scenario.
 type WorkEntry = { name: string; result?: string; note?: string };
+// The watcher's record of a closed item (GET /api/inbox/{id}/watch).
+type WatchDecision = { kind: string; actor: string; note?: string; result?: string; created_at: string };
+type WatchProposal = { id: string; item_id: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
+type WatchObservation = { id: string; run_id: string; kind: string; text: string; evidence?: string[] };
+type WatchRunView = { id: string; status: string; runner: string; summary?: string; fail_reason?: string; cost_usd?: number; created_at: string };
+type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string };
+// The watcher's pipeline settings (watch.mode off|close, runner, budget).
+type PipeWatch = { mode: string; runner?: string; budget_usd?: number };
 type StageRow = { key: string; name: string; who: string; state: string; when: string; at?: string; round: string; lines: string[]; links: LinkRow[]; more: MoreRow[]; moreLabel: string; warn: string; logs: LogButton[]; plans: boolean; hidden?: boolean };
 type TextRow = { key: string; ic: string; text: string; more?: MoreRow[] };
 // The item's record of review findings (GET /api/inbox/{id}/findings).
@@ -359,6 +367,11 @@ const appState = () => ({
   // The item report read in the dashboard (openReport): full or summary.
   reportView: { open: false, level: 'full', html: '' },
   previewFindings: [] as FindingRec[],
+  // The watcher on a closed item: its runs, observations and proposals, a
+  // note per proposal for the decision, and the busy flag.
+  previewWatch: null as WatchView | null,
+  watchNotes: {} as Record<string, string>,
+  watchBusy: false,
   // What each finished run says it did, by run id (GET /api/runs/{id}'s
   // observed.work: read once per run state, never with the run list).
   previewWork: {} as Record<string, WorkEntry[]>,
@@ -461,7 +474,7 @@ const appState = () => ({
   // re-evaluates when a dialog reopens for different data (CSP build)
   formNonce: 0,
   showGroupModal: false,
-  pipe: { open: false, kind: 'workspace', id: '', label: '', saving: false, readOnly: false, rev: 0, rows: [] as PipeRow[], agentsDefault: '', agentsInherited: '', agentsInheritedFrom: '', secondOpinion: '', secondInherited: '', needs: { plan: false, implement: false, review: false, qa: false } as Record<string, boolean>, needsInherited: '', codeIndex: false, codeIndexWas: false, indexableBy: [] as string[], notes: [] as { key: string; tone: string; text: string }[], runnerOptions: [] as string[], policyBound: false, tab: 'stages', editing: '', was: '' },
+  pipe: { open: false, kind: 'workspace', id: '', label: '', saving: false, readOnly: false, rev: 0, rows: [] as PipeRow[], agentsDefault: '', agentsInherited: '', agentsInheritedFrom: '', secondOpinion: '', secondInherited: '', needs: { plan: false, implement: false, review: false, qa: false } as Record<string, boolean>, needsInherited: '', watchMode: '', watchRunner: '', watchBudget: '', watchInherited: '', codeIndex: false, codeIndexWas: false, indexableBy: [] as string[], notes: [] as { key: string; tone: string; text: string }[], runnerOptions: [] as string[], policyBound: false, tab: 'stages', editing: '', was: '' },
   // MCP servers for runs (Workspaces view, admins): the definitions, and
   // the dialog that edits one and sets its secrets.
   mcpDefs: [] as MCPServerDef[],
@@ -1462,6 +1475,8 @@ const appState = () => ({
     this.questionAnswers = {};
     this.answersSavedFor = '';
     this.previewFindings = [];
+    this.previewWatch = null;
+    this.watchNotes = {};
     this.previewWork = {};
     this.previewAdopted = {};
     workRead = {};
@@ -1493,7 +1508,9 @@ const appState = () => ({
   pollPreview() {
     const item = this.previewItem;
     if (!this.showInboxPreview || !item) return;
-    if (['open', 'converted', 'done', 'discarded'].includes(item.status)) return;
+    // A closed item changes only while a watch of it runs.
+    if (['done', 'discarded'].includes(item.status)) { if (this.watchInFlight()) this.fetchPreviewWatch(item.id); return; }
+    if (['open', 'converted'].includes(item.status)) return;
     if (this.workflowNote) { this.fetchPreviewRuns(item.id); this.fetchPreviewExtras(item.id); return; }
     this.reloadPreview();
   },
@@ -1515,6 +1532,85 @@ const appState = () => ({
       this.previewFindings = rec.findings ?? [];
       this.previewFindingsSend = rec.send_back || '';
     }
+    await this.fetchPreviewWatch(id);
+  },
+  // The watcher reads closed items only: nothing to fetch before.
+  async fetchPreviewWatch(id: string) {
+    const item = this.previewItem;
+    if (!item || item.id !== id || !['done', 'discarded'].includes(item.status)) { this.previewWatch = null; return; }
+    const res = await this.authFetch('/api/inbox/' + encodeURIComponent(id) + '/watch');
+    if (!this.previewItem || this.previewItem.id !== id) return;
+    this.previewWatch = res.ok ? ((await res.json()) as WatchView) : null;
+  },
+  previewWatchShown(): boolean {
+    const item = this.previewItem;
+    if (!item || !['done', 'discarded'].includes(item.status)) return false;
+    const w = this.previewWatch;
+    return this.canApprove() || (!!w && (w.runs.length > 0 || w.proposals.length > 0 || !!w.skipped));
+  },
+  watchInFlight(): boolean {
+    const w = this.previewWatch;
+    return !!w && w.runs.some((r: WatchRunView) => ['queued', 'claimed', 'running', 'paused'].includes(r.status));
+  },
+  // One line on the newest watch: what it said, or why there is none.
+  watchStatusLine(): string {
+    const w = this.previewWatch;
+    if (!w || w.runs.length === 0) return w && w.skipped ? 'Not watched by itself: ' + w.skipped : 'Not watched yet.';
+    const r = w.runs[0];
+    const cost = r.cost_usd ? ' ($' + r.cost_usd.toFixed(2) + ')' : '';
+    if (r.status === 'succeeded') return (r.summary || 'Watched.') + cost;
+    if (['queued', 'claimed', 'running', 'paused'].includes(r.status)) return 'The watch is ' + this.statusText(r.status).toLowerCase() + ' on ' + r.runner + '.';
+    return 'The watch did not finish: ' + (r.fail_reason || r.status) + cost;
+  },
+  watchOpenCount(): number {
+    const w = this.previewWatch;
+    return w ? w.proposals.filter((p: WatchProposal) => p.state === 'open').length : 0;
+  },
+  watchTargetHint(p: WatchProposal): string {
+    switch (p.target) {
+      case 'repository': return 'Accepting opens a new item with this as its brief; it is planned and approved like any other.';
+      case 'brief': return 'Accepting marks it; change the brief in the workspace settings (Briefs).';
+      case 'config': return 'Accepting marks it; change the field in the workspace settings (Server config).';
+      default: return 'Accepting marks it; change the stage in the workspace settings (Stages).';
+    }
+  },
+  watchDecisionText(p: WatchProposal): string {
+    const d = p.decision;
+    if (!d) return '';
+    return (d.kind === 'accepted' ? 'Accepted' : 'Dismissed') + ' by ' + d.actor + ' ' + this.timeWhen(d.created_at) + (d.result ? ' — item ' + d.result.slice(0, 8) : '') + (d.note ? ': ' + d.note : '');
+  },
+  async runWatch() {
+    const item = this.previewItem;
+    if (!item || this.watchBusy) return;
+    this.watchBusy = true;
+    try {
+      const res = await this.authFetch('/api/inbox/' + encodeURIComponent(item.id) + '/watch', { method: 'POST' });
+      if (!await this.handleBad(res, 'Watch not queued')) return;
+      const out = (await res.json()) as { runner: string };
+      this.notify('Watch queued on ' + out.runner, 'success');
+      await Promise.all([this.fetchPreviewWatch(item.id), this.fetchPreviewRuns(item.id)]);
+    } finally { this.watchBusy = false; }
+  },
+  watchNote(id: string): string { return this.watchNotes[id] || ''; },
+  setWatchNote(id: string, text: string) { this.watchNotes = { ...this.watchNotes, [id]: text }; },
+  acceptProposal(p: WatchProposal) { return this.decideProposal(p, 'accept'); },
+  dismissProposal(p: WatchProposal) { return this.decideProposal(p, 'dismiss'); },
+  async decideProposal(p: WatchProposal, kind: string) {
+    const item = this.previewItem;
+    if (!item || this.watchBusy) return;
+    this.watchBusy = true;
+    try {
+      const res = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/' + kind, {
+        method: 'POST', body: JSON.stringify({ note: (this.watchNotes[p.id] || '').trim() }),
+      });
+      if (!await this.handleBad(res, kind === 'accept' ? 'Proposal not accepted' : 'Proposal not dismissed')) return;
+      const out = (await res.json()) as WatchProposal;
+      const notes = { ...this.watchNotes };
+      delete notes[p.id];
+      this.watchNotes = notes;
+      this.notify(kind === 'accept' ? (out.decision && out.decision.result ? 'Accepted: item ' + out.decision.result.slice(0, 8) + ' opened' : 'Accepted') : 'Dismissed', 'success');
+      await this.fetchPreviewWatch(item.id);
+    } finally { this.watchBusy = false; }
   },
   // Section defaults follow the status: the description is open until the
   // plan is approved, the run history is closed. Applied on open and on a
@@ -1717,7 +1813,7 @@ const appState = () => ({
       await this.fetchPreviewRuns(item.id);
     } finally { this.secondOpinion.busy = false; }
   },
-  closeInboxPreview() { if (this.planView.open || this.reportView.open || Date.now() - overlayClosedAt < 150) return; this.closeRunLog(); if (previewPoll) { clearInterval(previewPoll); previewPoll = null; } this.showInboxPreview = false; this.previewLoading = false; this.previewItem = null; this.previewRuns = []; this.previewRunsLoading = false; this.previewRevision = null; this.previewCandidates = []; this.previewApprovedRev = null; this.previewPipe = null; this.previewStatusSeen = ''; this.previewWorkers = []; this.previewTimeline = []; this.previewQuestions = []; this.workflowNote = ''; this.workflowReason = ''; this.questionAnswers = {}; this.previewRoundOpen = {}; this.workflowBusy = false; },
+  closeInboxPreview() { if (this.planView.open || this.reportView.open || Date.now() - overlayClosedAt < 150) return; this.closeRunLog(); if (previewPoll) { clearInterval(previewPoll); previewPoll = null; } this.showInboxPreview = false; this.previewLoading = false; this.previewItem = null; this.previewRuns = []; this.previewRunsLoading = false; this.previewRevision = null; this.previewCandidates = []; this.previewApprovedRev = null; this.previewPipe = null; this.previewStatusSeen = ''; this.previewWorkers = []; this.previewTimeline = []; this.previewQuestions = []; this.previewWatch = null; this.workflowNote = ''; this.workflowReason = ''; this.questionAnswers = {}; this.previewRoundOpen = {}; this.workflowBusy = false; },
   // The newest revision of the previewed item's plan, while it waits at the
   // gate (revisions list newest first).
   async fetchPreviewRevision() {
@@ -3399,6 +3495,12 @@ const appState = () => ({
     this.pipe.needs = { plan: ownNeeds.includes('plan'), implement: ownNeeds.includes('implement'), review: ownNeeds.includes('review'), qa: ownNeeds.includes('qa') };
     const needsFromGroup = kind === 'workspace' && v.needs_stages_source && v.needs_stages_source !== 'workspace';
     this.pipe.needsInherited = needsFromGroup ? (v.effective_needs_stages || []).join(', ') + ' (group ' + (v.needs_stages_source || '').replace('group:', '') + ')' : '';
+    const w = v.own.watch;
+    this.pipe.watchMode = w ? (w.mode || 'off') : '';
+    this.pipe.watchRunner = w && w.runner ? w.runner : '';
+    this.pipe.watchBudget = w && w.budget_usd ? String(w.budget_usd) : '';
+    const watchFromGroup = kind === 'workspace' && v.watch_source && v.watch_source !== 'workspace' && v.effective_watch;
+    this.pipe.watchInherited = watchFromGroup && v.effective_watch ? v.effective_watch.mode + (v.effective_watch.runner ? ' on ' + v.effective_watch.runner : '') + ' (group ' + (v.watch_source || '').replace('group:', '') + ')' : '';
     this.pipe.codeIndex = this.pipe.codeIndexWas = !!v.own.code_index;
     this.pipe.indexableBy = v.indexable_by || [];
     const labels: Record<string, string> = { plan: 'Plan', compare: 'Compare (judge)', synthesize: 'Synthesize (merge)', implement: 'Implement', review: 'Review', qa: 'QA' };
@@ -3451,7 +3553,7 @@ const appState = () => ({
   pipeSnapshot(): string {
     const rows = (this.pipe.rows as PipeRow[]).filter((r: PipeRow) => r.mode === 'own')
       .map((r: PipeRow) => [r.stage, r.members.map((m: PipeMember) => (m.focus || '') + '@' + m.runner), r.policy, r.earlyExit, r.timeoutMin.trim()]);
-    return JSON.stringify([rows, this.pipe.agentsDefault, this.pipe.secondOpinion.trim(), this.pipe.codeIndex, this.pipeNeedsStages()]);
+    return JSON.stringify([rows, this.pipe.agentsDefault, this.pipe.secondOpinion.trim(), this.pipe.codeIndex, this.pipeNeedsStages(), this.pipeWatch()]);
   },
   pipeDirty(): boolean { return !this.pipe.readOnly && this.pipeSnapshot() !== this.pipe.was; },
   pipeDirtyElsewhere(): boolean { return (this.pipe.tab === 'briefs' || this.pipe.tab === 'config') && this.pipeDirty(); },
@@ -3996,6 +4098,22 @@ const appState = () => ({
     if (this.pipe.needsInherited) return 'Inherited: ' + this.pipe.needsInherited + '. Tick stages to choose for this workspace.';
     return 'None ticked: every stage of such an item runs on a labelled worker.';
   },
+  // The watcher's settings as saved: null = not set at this level (a
+  // workspace then takes its group's).
+  pipeWatch(): PipeWatch | null {
+    if (!this.pipe.watchMode) return null;
+    const out: PipeWatch = { mode: this.pipe.watchMode };
+    if (this.pipe.watchRunner.trim()) out.runner = this.pipe.watchRunner.trim();
+    const b = parseFloat(this.pipe.watchBudget);
+    if (b > 0) out.budget_usd = b;
+    return out;
+  },
+  pipeWatchHint(): string {
+    if (this.pipe.watchMode === 'close') return 'When an item that went through the pipeline is done or discarded, an agent reads its record and proposes changes; you accept or dismiss each. One at a time, within the day\'s budget (default $5).';
+    if (this.pipe.watchMode === 'off') return 'Off here; an approver can still run a watch on a closed item by hand.';
+    if (this.pipe.watchInherited) return 'Inherited: ' + this.pipe.watchInherited + '.';
+    return 'Not set: off, unless a group sets it.';
+  },
   pipeSecondHint(): string {
     if (this.pipe.secondOpinion.trim()) return 'A plain second-opinion request (dashboard, Slack `second`) uses this runner.';
     if (this.pipe.secondInherited) return 'Inherited: ' + this.pipe.secondInherited + '.';
@@ -4026,6 +4144,8 @@ const appState = () => ({
     try {
       const base = this.pipe.kind === 'group' ? '/api/groups/' : '/api/workspaces/';
       const doc: Record<string, unknown> = { stages, agents_default: this.pipe.agentsDefault, second_opinion_runner: this.pipe.secondOpinion.trim(), needs_stages: this.pipeNeedsStages(), via: 'dashboard' };
+      const watch = this.pipeWatch();
+      if (watch) doc.watch = watch;
       // The settings document is replaced whole: carry the code index switch
       // (workspaces only; groups refuse it).
       if (this.pipe.kind === 'workspace') doc.code_index = this.pipe.codeIndex;

@@ -32,6 +32,14 @@ type Storage struct {
 	// findings records a review's findings and a run's answers to earlier
 	// ones in the report transaction (internal/findings; nil = none).
 	findings *findings.Service
+	// watch records a watch run's result in the report transaction
+	// (internal/watch; nil = none).
+	watch WatchRecorder
+}
+
+// WatchRecorder stores a watch run's result (internal/watch).
+type WatchRecorder interface {
+	RecordWatch(ctx context.Context, tx *sql.Tx, run *Run, result json.RawMessage, now time.Time) error
 }
 
 func NewStorage(db *sql.DB) *Storage { return &Storage{db: db} }
@@ -1050,6 +1058,12 @@ func (s *Storage) Report(ctx context.Context, id, workerID, keyID, tokenHash str
 				return nil, fmt.Errorf("recording still-open findings: %w", err)
 			}
 			run.StillOpen = still
+		}
+	}
+	// A watch run's observations and proposals, with the report.
+	if run.Stage == StageWatch && run.Status == StatusSucceeded && s.watch != nil {
+		if err := s.watch.RecordWatch(ctx, tx, run, in.Watch, now); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.events.Emit(ctx, tx, finishedEvents(run)...); err != nil {

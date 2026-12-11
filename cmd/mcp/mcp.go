@@ -112,6 +112,9 @@ func NewMCPHandler(statusService *status.Service, blackboardService *blackboard.
 	if pipelineReader != nil {
 		registerPipelineTool(server, pipelineReader)
 	}
+	if watchReader != nil {
+		registerWatchTools(server, watchReader)
+	}
 
 	return filterToolsList(http.HandlerFunc(server.HandleRequest))
 }

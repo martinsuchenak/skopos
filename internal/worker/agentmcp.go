@@ -42,8 +42,11 @@ var skoposReadTools = []string{
 // runTools; a test there keeps the two in step).
 func AgentToolNames(phase string) []string {
 	names := slices.Clone(skoposReadTools)
-	if phase == "implement" {
+	switch phase {
+	case "implement":
 		names = append(names, "plan_update_item")
+	case "watch":
+		names = append(names, "watch_record", "watch_run_log", "watch_history")
 	}
 	return names
 }

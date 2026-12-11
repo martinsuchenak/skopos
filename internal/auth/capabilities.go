@@ -160,8 +160,12 @@ var restAreas = []struct{ prefix, area string }{
 	{"/api/inbox", AreaInbox},
 	// Schedules start items.
 	{"/api/schedules", AreaInbox},
+	// The watcher's proposals about items.
+	{"/api/watch", AreaInbox},
 	{"/api/sessions", AreaStatus},
 	{"/api/reports", AreaStatus},
+	// Captures of the operator's words in hands-on sessions.
+	{"/api/captures", AreaStatus},
 	{"/api/runs", AreaRuns},
 	{"/api/workers", AreaRuns},
 	{"/api/workspaces", AreaWorkspaces},

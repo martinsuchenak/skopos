@@ -95,6 +95,8 @@ type PipelineDoc struct {
 	SecondOpinionRunner string              `json:"second_opinion_runner,omitempty" toml:"second_opinion_runner,omitempty"`
 	CodeIndex           *bool               `json:"code_index,omitempty" toml:"code_index,omitempty"`
 	NeedsStages         []string            `json:"needs_stages,omitempty" toml:"needs_stages,omitempty"`
+	// Watch: the watcher's settings (mode off|close, runner, budget_usd).
+	Watch *pipeline.WatchSettings `json:"watch,omitempty" toml:"watch,omitempty"`
 }
 
 // StageDoc is one stage: its members as "[focus@]runner,…" and, for a
@@ -110,7 +112,7 @@ func pipelineDoc(st pipeline.Settings) *PipelineDoc {
 	if st.Empty() {
 		return nil
 	}
-	d := &PipelineDoc{AgentsDefault: st.AgentsDefault, SecondOpinionRunner: st.SecondOpinionRunner, CodeIndex: st.CodeIndex, NeedsStages: st.NeedsStages}
+	d := &PipelineDoc{AgentsDefault: st.AgentsDefault, SecondOpinionRunner: st.SecondOpinionRunner, CodeIndex: st.CodeIndex, NeedsStages: st.NeedsStages, Watch: st.Watch}
 	for stage, s := range st.Stages {
 		if d.Stages == nil {
 			d.Stages = map[string]StageDoc{}
@@ -129,7 +131,7 @@ func (d *PipelineDoc) settings() (pipeline.Settings, error) {
 	if d == nil {
 		return st, nil
 	}
-	st.AgentsDefault, st.SecondOpinionRunner, st.CodeIndex, st.NeedsStages = d.AgentsDefault, d.SecondOpinionRunner, d.CodeIndex, d.NeedsStages
+	st.AgentsDefault, st.SecondOpinionRunner, st.CodeIndex, st.NeedsStages, st.Watch = d.AgentsDefault, d.SecondOpinionRunner, d.CodeIndex, d.NeedsStages, d.Watch
 	for stage, sd := range d.Stages {
 		members, err := pipeline.ParseMembers(sd.Members)
 		if err != nil {
@@ -1078,6 +1080,9 @@ func describePipeline(st pipeline.Settings) string {
 	}
 	if len(st.NeedsStages) > 0 {
 		parts = append(parts, "labels bind "+strings.Join(st.NeedsStages, ", "))
+	}
+	if st.Watch != nil {
+		parts = append(parts, "watcher "+st.Watch.Mode)
 	}
 	return strings.Join(parts, "; ")
 }

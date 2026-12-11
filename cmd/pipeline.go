@@ -51,6 +51,9 @@ func pipelineCmd(kind string) *cli.Command {
 					&cli.StringFlag{Name: "second-opinion", Usage: "Default runner for second opinions (none to clear)"},
 					&cli.StringFlag{Name: "code-index", Usage: "Workspaces: on = idle workers keep the code index fresh, off = they don't"},
 					&cli.StringFlag{Name: "needs-stages", Usage: "Stages in which an item's needed labels bind its runs to a labelled worker: plan, implement, review, qa (comma-separated); all = every stage, which is the default"},
+					&cli.StringFlag{Name: "watch", Usage: "The watcher (an agent reads a closed item's record and proposes changes): close = when an item closes, off, or none = not set here (a workspace then takes its group's)"},
+					&cli.StringFlag{Name: "watch-runner", Usage: "Runner the watcher uses (empty: the first review runner)"},
+					&cli.Float64Flag{Name: "watch-budget", Usage: "Dollars a day the automatic watches of a workspace may cost (default 5)"},
 				),
 				Run: func(ctx context.Context, cmd *cli.Command) error {
 					v, err := pipelineGet(ctx, cmd, kind)
@@ -106,8 +109,32 @@ func pipelineCmd(kind string) *cli.Command {
 						own.NeedsStages = list
 						changed = true
 					}
+					switch wm := strings.ToLower(strings.TrimSpace(cmd.GetString("watch"))); wm {
+					case "":
+					case "none":
+						own.Watch = nil
+						changed = true
+					default:
+						if own.Watch == nil {
+							own.Watch = &pipeline.WatchSettings{}
+						}
+						own.Watch.Mode = wm
+						changed = true
+					}
+					if r := strings.TrimSpace(cmd.GetString("watch-runner")); r != "" || cmd.GetFloat64("watch-budget") > 0 {
+						if own.Watch == nil {
+							return fmt.Errorf("--watch-runner and --watch-budget need the watcher set here: pass --watch close or --watch off")
+						}
+						if r != "" {
+							own.Watch.Runner = r
+						}
+						if b := cmd.GetFloat64("watch-budget"); b > 0 {
+							own.Watch.BudgetUSD = b
+						}
+						changed = true
+					}
 					if !changed {
-						return fmt.Errorf("nothing to set: pass --stage with --runners, --agents-default, --second-opinion, --code-index and/or --needs-stages")
+						return fmt.Errorf("nothing to set: pass --stage with --runners, --agents-default, --second-opinion, --code-index, --needs-stages and/or --watch")
 					}
 					return pipelinePut(ctx, cmd, kind, v.OwnerID, own)
 				},
@@ -128,7 +155,7 @@ func pipelineCmd(kind string) *cli.Command {
 					switch stage := strings.ToLower(strings.TrimSpace(cmd.GetString("stage"))); {
 					case cmd.GetBool("all"):
 						// Routing only: the code index switch is not routing.
-						own = pipeline.Settings{Stages: map[string]pipeline.StageSetting{}, CodeIndex: own.CodeIndex}
+						own = pipeline.Settings{Stages: map[string]pipeline.StageSetting{}, CodeIndex: own.CodeIndex, Watch: own.Watch}
 					case stage != "":
 						if _, ok := own.Stages[stage]; !ok {
 							return fmt.Errorf("%s is not set at this level", stage)
@@ -184,6 +211,9 @@ func pipelinePut(ctx context.Context, cmd *cli.Command, kind, ownerID string, ow
 	// left out, and each `pipeline set` turned the index off).
 	if own.CodeIndex != nil {
 		body["code_index"] = *own.CodeIndex
+	}
+	if own.Watch != nil {
+		body["watch"] = own.Watch
 	}
 	var v pipeline.View
 	if err := keysCall(ctx, cmd, http.MethodPut, p, body, &v); err != nil {

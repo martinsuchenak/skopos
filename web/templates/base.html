@@ -1282,6 +1282,21 @@
                         <input id="pipe-second" type="text" list="pipe-runners" x-model="pipe.secondOpinion" class="fld max-w-xs" placeholder="e.g. codex" autocomplete="off" aria-describedby="pipe-second-hint" />
                         <p id="pipe-second-hint" class="mt-1 text-xs text-zinc-500" x-text="pipeSecondHint()"></p>
                     </div>
+                    <!-- The watcher: an agent reads a closed item's record and
+                         proposes changes. Not set = the group's, else off. -->
+                    <fieldset aria-describedby="pipe-watch-hint">
+                        <legend class="lbl">Watcher</legend>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <select id="pipe-watch-mode" x-model="pipe.watchMode" class="fld max-w-40" aria-label="When the watcher runs by itself">
+                                <option value="">Not set</option>
+                                <option value="off">Off</option>
+                                <option value="close">When an item closes</option>
+                            </select>
+                            <input type="text" list="pipe-runners" x-model="pipe.watchRunner" x-show="pipe.watchMode" class="fld max-w-40" placeholder="review runner" autocomplete="off" aria-label="Runner the watcher uses (empty: the first review runner)" />
+                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode === 'close'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
+                        </div>
+                        <p id="pipe-watch-hint" class="mt-1 text-xs text-zinc-500" x-text="pipeWatchHint()"></p>
+                    </fieldset>
                     <!-- Which stages an item's needed labels bind (worker labels):
                          stages that only read the repository need no particular
                          worker. None ticked = every stage. -->
@@ -1987,6 +2002,51 @@
                     <ol class="stage-track stage-track-tail" aria-label="Pipeline stages not reached yet">
                         <template x-for="s in stageTrackTail()" :key="s.key">{{template "stage-row"}}</template>
                     </ol>
+                    <!-- The watcher: a closed item's record read by an agent
+                         that proposes changes. Nothing changes until a person
+                         accepts a proposal (approver). -->
+                    <section x-show="previewWatchShown()" x-cloak class="mt-3 rounded-lg border border-zinc-800" aria-labelledby="watch-title">
+                        <div class="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-3 py-1.5">
+                            <h3 id="watch-title" class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Watcher</h3>
+                            <span x-show="watchOpenCount() > 0" class="badge tone-warn" x-text="watchOpenCount() + ' open'"></span>
+                            <button type="button" x-show="canApprove()" @click="runWatch()" :disabled="watchBusy || watchInFlight()" class="btn btn-ghost btn-xs ml-auto" title="Read this item's record now and propose changes (the workspace's watch runner)">Run watch</button>
+                        </div>
+                        <div class="space-y-2 px-3 py-2 text-xs">
+                            <p class="text-zinc-300" x-text="watchStatusLine()"></p>
+                            <template x-if="previewWatch && previewWatch.observations.length > 0">
+                                <ul class="list-disc space-y-0.5 pl-4 text-zinc-400" aria-label="What the watcher noticed">
+                                    <template x-for="o in previewWatch.observations" :key="o.id">
+                                        <li><span class="chip tone-muted" x-text="o.kind"></span> <span class="whitespace-pre-wrap" x-text="o.text"></span> <span x-show="o.evidence && o.evidence.length" class="font-mono text-zinc-600" x-text="(o.evidence || []).join(' ')"></span></li>
+                                    </template>
+                                </ul>
+                            </template>
+                            <template x-if="previewWatch && previewWatch.proposals.length > 0">
+                                <ol class="space-y-2" aria-label="Proposals">
+                                    <template x-for="p in previewWatch.proposals" :key="p.id + '|' + p.state">
+                                        <li class="rounded border border-zinc-800 p-2">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="badge tone-accent" x-text="p.target"></span>
+                                                <span class="font-medium text-zinc-200" x-text="p.name"></span>
+                                                <span class="badge" :class="toneOf('status', p.state === 'open' ? 'queued' : (p.state === 'accepted' ? 'succeeded' : 'cancelled'))" x-text="p.state"></span>
+                                                <span x-show="p.same_as" class="text-zinc-500" title="The watcher made the same proposal on an earlier item" x-text="'repeats ' + (p.same_as || '').slice(0, 8)"></span>
+                                                <span x-show="p.repeats && p.repeats.length" class="text-amber-300" x-text="'proposed again ' + (p.repeats || []).length + '×'"></span>
+                                            </div>
+                                            <pre class="mt-1 whitespace-pre-wrap font-sans text-zinc-300" x-text="p.change"></pre>
+                                            <p x-show="p.why" class="mt-1 text-zinc-400" x-text="'Why: ' + p.why"></p>
+                                            <p x-show="p.evidence && p.evidence.length" class="mt-1 font-mono text-zinc-600" x-text="(p.evidence || []).join(' ')"></p>
+                                            <p x-show="p.decision" class="mt-1 text-zinc-500" x-text="watchDecisionText(p)"></p>
+                                            <div x-show="p.state === 'open' && canApprove()" class="mt-2 flex flex-wrap items-center gap-2">
+                                                <input type="text" :value="watchNote(p.id)" @input="setWatchNote(p.id, $event.target.value)" class="fld-sm min-w-48 flex-1" autocomplete="off" placeholder="Note (optional)" :aria-label="'Note on the proposal ' + p.name">
+                                                <button type="button" @click="acceptProposal(p)" :disabled="watchBusy" class="btn btn-sm" :aria-label="'Accept the proposal ' + p.name">Accept</button>
+                                                <button type="button" @click="dismissProposal(p)" :disabled="watchBusy" class="btn btn-sm btn-ghost" :aria-label="'Dismiss the proposal ' + p.name">Dismiss</button>
+                                                <p class="w-full text-zinc-500" x-text="watchTargetHint(p)"></p>
+                                            </div>
+                                        </li>
+                                    </template>
+                                </ol>
+                            </template>
+                        </div>
+                    </section>
                     <!-- Run log: what the run's agent, setup and checks
                          print, streamed by the worker; live while the run
                          runs (long-polled reads), the saved copy after. -->

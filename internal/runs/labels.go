@@ -34,7 +34,7 @@ func NeedsStageKey(stage string) string {
 	switch stage {
 	case StageSynthesize, StageCompare:
 		return StagePlan
-	case StageSecondOpinion:
+	case StageSecondOpinion, StageWatch:
 		return StageReview
 	case StageBranchReview:
 		return StageImplement

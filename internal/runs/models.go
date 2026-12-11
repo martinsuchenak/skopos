@@ -82,6 +82,11 @@ const (
 	// workspace's review runner; whatever the verdict, the item goes to the
 	// approver at in_review.
 	StageBranchReview = "branch_review"
+	// StageWatch reads a closed item's record and proposes changes that
+	// would have avoided its friction (the watcher). Advisory: it never
+	// moves the item; its result is recorded by the watch package in the
+	// report's transaction (WatchRecorder).
+	StageWatch = "watch"
 )
 
 // ResumeKind: how a takeover may continue (affinity's escape hatch).
@@ -440,6 +445,9 @@ type ReportInput struct {
 	// Verdict: a second opinion's pass/fail. It reports succeeded either
 	// way (the review itself ran); the verdict is advisory.
 	Verdict string `json:"verdict,omitempty"`
+	// Watch: a watch run's result (internal/watch's Result), recorded by
+	// the WatchRecorder; ignored on other stages.
+	Watch json.RawMessage `json:"watch,omitempty"`
 	// Retryable: a failure that was the worker's problem (setup, a hung
 	// check, git, the push, the provider) — the run goes back to the queue
 	// until its retries are spent, instead of blocking the item.

@@ -29,6 +29,7 @@ func NewStorage(db *sql.DB) *Storage { return &Storage{db: db} }
 func (s *Storage) LookupKey(ctx context.Context, keyHash string) (*auth.KeyInfo, error) {
 	var (
 		id, name string
+		person   string
 		all      int
 		approver int
 		delegate int
@@ -38,8 +39,8 @@ func (s *Storage) LookupKey(ctx context.Context, keyHash string) (*auth.KeyInfo,
 		caps     sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, all_workspaces, approver, delegate, admin, worker, revoked_at, capabilities FROM api_keys WHERE key_hash = ?`, keyHash,
-	).Scan(&id, &name, &all, &approver, &delegate, &admin, &worker, &revoked, &caps)
+		`SELECT id, name, person, all_workspaces, approver, delegate, admin, worker, revoked_at, capabilities FROM api_keys WHERE key_hash = ?`, keyHash,
+	).Scan(&id, &name, &person, &all, &approver, &delegate, &admin, &worker, &revoked, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -83,6 +84,7 @@ func (s *Storage) LookupKey(ctx context.Context, keyHash string) (*auth.KeyInfo,
 	return &auth.KeyInfo{
 		ID:            id,
 		Name:          name,
+		Person:        person,
 		AllWorkspaces: all != 0,
 		Approver:      approver != 0,
 		Delegate:      delegate != 0,
@@ -221,9 +223,9 @@ func (s *Storage) WorkspaceExists(ctx context.Context, id string) (bool, error) 
 // Write inserts a key with its hash, explicit workspace scope and groups.
 func (s *Storage) Write(ctx context.Context, key Key, keyHash string, groupIDs []string) error {
 	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO api_keys (id, name, key_hash, key_prefix, all_workspaces, approver, delegate, admin, worker, capabilities, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		key.ID, key.Name, keyHash, key.Prefix, boolToInt(key.AllWorkspaces), boolToInt(key.Approver), boolToInt(key.Delegate), boolToInt(key.Admin), boolToInt(key.Worker), capabilitiesArg(key.Capabilities), formatTime(key.CreatedAt)); err != nil {
+		INSERT INTO api_keys (id, name, key_hash, key_prefix, all_workspaces, approver, delegate, admin, worker, person, capabilities, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		key.ID, key.Name, keyHash, key.Prefix, boolToInt(key.AllWorkspaces), boolToInt(key.Approver), boolToInt(key.Delegate), boolToInt(key.Admin), boolToInt(key.Worker), key.Person, capabilitiesArg(key.Capabilities), formatTime(key.CreatedAt)); err != nil {
 		return fmt.Errorf("inserting api key: %w", err)
 	}
 	for _, ws := range key.Workspaces {
@@ -241,7 +243,7 @@ func (s *Storage) Write(ctx context.Context, key Key, keyHash string, groupIDs [
 // List returns all keys (including revoked), newest first, without hashes.
 func (s *Storage) List(ctx context.Context) ([]Key, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, key_prefix, all_workspaces, approver, delegate, admin, worker, created_at, last_used_at, revoked_at, capabilities
+		SELECT id, name, key_prefix, all_workspaces, approver, delegate, admin, worker, person, created_at, last_used_at, revoked_at, capabilities
 		FROM api_keys ORDER BY created_at DESC, id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing api keys: %w", err)
@@ -253,7 +255,7 @@ func (s *Storage) List(ctx context.Context) ([]Key, error) {
 		var all, approver, delegate, admin, worker int
 		var createdAt string
 		var lastUsed, revoked, caps sql.NullString
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &all, &approver, &delegate, &admin, &worker, &createdAt, &lastUsed, &revoked, &caps); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &all, &approver, &delegate, &admin, &worker, &k.Person, &createdAt, &lastUsed, &revoked, &caps); err != nil {
 			return nil, err
 		}
 		if k.Capabilities, err = parseCapabilities(caps); err != nil {
@@ -379,9 +381,9 @@ func (s *Storage) Get(ctx context.Context, id string) (Key, error) {
 		caps      sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, key_prefix, all_workspaces, approver, delegate, admin, worker, created_at, last_used_at, revoked_at, capabilities
+		SELECT id, name, key_prefix, all_workspaces, approver, delegate, admin, worker, person, created_at, last_used_at, revoked_at, capabilities
 		FROM api_keys WHERE id = ?`, id,
-	).Scan(&k.ID, &k.Name, &k.Prefix, &all, &approver, &delegate, &admin, &worker, &createdAt, &lastUsed, &revoked, &caps)
+	).Scan(&k.ID, &k.Name, &k.Prefix, &all, &approver, &delegate, &admin, &worker, &k.Person, &createdAt, &lastUsed, &revoked, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}
@@ -425,15 +427,15 @@ func (s *Storage) Get(ctx context.Context, id string) (Key, error) {
 // leaves groups unchanged) in one transaction. approver, delegate, admin
 // and worker are the effective flags; the service resolves "unchanged"
 // before calling.
-func (s *Storage) Update(ctx context.Context, id, name string, all, approver, delegate, admin, worker bool, capabilities, workspaces []string, groupIDs *[]string) error {
+func (s *Storage) Update(ctx context.Context, id, name, person string, all, approver, delegate, admin, worker bool, capabilities, workspaces []string, groupIDs *[]string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE api_keys SET name = ?, all_workspaces = ?, approver = ?, delegate = ?, admin = ?, worker = ?, capabilities = ? WHERE id = ?`,
-		name, boolToInt(all), boolToInt(approver), boolToInt(delegate), boolToInt(admin), boolToInt(worker), capabilitiesArg(capabilities), id)
+		`UPDATE api_keys SET name = ?, person = ?, all_workspaces = ?, approver = ?, delegate = ?, admin = ?, worker = ?, capabilities = ? WHERE id = ?`,
+		name, person, boolToInt(all), boolToInt(approver), boolToInt(delegate), boolToInt(admin), boolToInt(worker), capabilitiesArg(capabilities), id)
 	if err != nil {
 		return fmt.Errorf("updating api key: %w", err)
 	}

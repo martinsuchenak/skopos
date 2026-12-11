@@ -51,11 +51,49 @@ type Settings struct {
 	// review, qa). Empty = not set at this level; nothing set anywhere =
 	// every stage.
 	NeedsStages []string `json:"needs_stages,omitempty"`
+	// Watch: the watcher (tmp design, part 1) — whether a finished item's
+	// record is read by an agent that proposes changes. nil = not set at
+	// this level; set at the workspace it replaces the group's as a whole.
+	Watch *WatchSettings `json:"watch,omitempty"`
 }
+
+// Watch modes.
+const (
+	WatchOff   = "off"
+	WatchClose = "close"
+)
+
+// DefaultWatchBudgetUSD is what a workspace's automatic watches may cost a
+// day when the setting names no budget.
+const DefaultWatchBudgetUSD = 5.0
+
+// WatchSettings: when a watch runs by itself, on which runner, and what the
+// automatic ones may cost a day. A watch asked for by hand ignores the mode
+// and the budget.
+type WatchSettings struct {
+	// Mode: off | close (when the item closes: done or discarded).
+	Mode string `json:"mode" toml:"mode"`
+	// Runner: "" = the workspace's first review runner.
+	Runner string `json:"runner,omitempty" toml:"runner,omitempty"`
+	// BudgetUSD per workspace per day for the automatic watches; 0 = the
+	// default (DefaultWatchBudgetUSD).
+	BudgetUSD float64 `json:"budget_usd,omitempty" toml:"budget_usd,omitempty"`
+}
+
+// Budget is the day's budget in dollars.
+func (w *WatchSettings) Budget() float64 {
+	if w == nil || w.BudgetUSD <= 0 {
+		return DefaultWatchBudgetUSD
+	}
+	return w.BudgetUSD
+}
+
+// On reports whether watches run by themselves at close.
+func (w *WatchSettings) On() bool { return w != nil && w.Mode == WatchClose }
 
 // Empty reports whether the document sets nothing.
 func (st Settings) Empty() bool {
-	return len(st.Stages) == 0 && st.AgentsDefault == "" && st.SecondOpinionRunner == "" && st.CodeIndex == nil && len(st.NeedsStages) == 0
+	return len(st.Stages) == 0 && st.AgentsDefault == "" && st.SecondOpinionRunner == "" && st.CodeIndex == nil && len(st.NeedsStages) == 0 && st.Watch == nil
 }
 
 // EffectiveStage is a resolved stage with where it came from:
@@ -86,10 +124,13 @@ type View struct {
 	SecondOpinionSource          string `json:"second_opinion_source,omitempty"`
 	// The stages an item's needed labels bind, and where the setting comes
 	// from. Empty = every stage (nothing sets it).
-	EffectiveNeedsStages []string   `json:"effective_needs_stages,omitempty"`
-	NeedsStagesSource    string     `json:"needs_stages_source,omitempty"`
-	Groups               []GroupRef `json:"groups,omitempty"`
-	Conflicts            []string   `json:"conflicts,omitempty"`
+	EffectiveNeedsStages []string `json:"effective_needs_stages,omitempty"`
+	NeedsStagesSource    string   `json:"needs_stages_source,omitempty"`
+	// The watcher's settings in force, and where they come from.
+	EffectiveWatch *WatchSettings `json:"effective_watch,omitempty"`
+	WatchSource    string         `json:"watch_source,omitempty"`
+	Groups         []GroupRef     `json:"groups,omitempty"`
+	Conflicts      []string       `json:"conflicts,omitempty"`
 	// UnknownRunners: effective runners no worker serving this workspace
 	// offers yet — their runs wait until one does.
 	UnknownRunners []string `json:"unknown_runners,omitempty"`

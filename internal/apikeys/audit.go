@@ -91,6 +91,9 @@ func describeKey(k Key) string {
 			parts = append(parts, f.name)
 		}
 	}
+	if k.Person != "" {
+		parts = append(parts, "person="+k.Person)
+	}
 	if k.Capabilities == nil {
 		parts = append(parts, "capabilities=full")
 	} else {

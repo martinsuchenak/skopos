@@ -1814,6 +1814,80 @@ paths:
         "403": { description: Requires the approver permission and the workspace in scope }
         "404": { description: Not found or out of scope }
 
+  /api/captures:
+    post:
+      summary: Record a prompt the operator typed in a hands-on agent session
+      description: Sent by the prompt hook (`skopos capture hook`) when capture is on. Recorded under the key's person (root's is the server's owner); credential-like text is masked before it is stored. Run tokens and worker keys are refused, and so is a key that names no person.
+      operationId: createCapture
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CaptureInput" }
+      responses:
+        "201":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  person: { type: string }
+                  captured_at: { type: string, format: date-time }
+        "400": { description: Empty prompt or a field too long }
+        "401": { description: Unauthorized }
+        "403": { description: Not a person's key, no person named, or the workspace is outside the key's scope }
+    get:
+      summary: The caller's captures, newest first (root may name another person)
+      operationId: listCaptures
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: person, in: query, schema: { type: string }, description: "Another person's (root only)" }
+        - { name: workspace_id, in: query, schema: { type: string } }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 500 } }
+      responses:
+        "200":
+          description: The captures
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  captures: { type: array, items: { $ref: "#/components/schemas/Capture" } }
+        "401": { description: Unauthorized }
+        "403": { description: Not a person's key, or another person's without root }
+    delete:
+      summary: Delete every capture of the caller's person (root may name another)
+      operationId: forgetCaptures
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: person, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: integer }
+        "401": { description: Unauthorized }
+        "403": { description: Not allowed }
+  /api/captures/{id}:
+    delete:
+      summary: Delete one capture of the caller's (root may delete any)
+      operationId: deleteCapture
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+        "401": { description: Unauthorized }
+        "403": { description: Not a person's key }
+        "404": { description: Not found, or another person's }
   /api/schedules:
     get:
       summary: The schedules the key may see
@@ -2940,6 +3014,124 @@ paths:
         "403": { description: "Requires the approver permission; or the workspace's runner policy does not allow the runner for second opinions (the body then carries reason: policy)" }
         "404": { description: Not found or out of scope }
         "409": { description: "One is already running for the item, or this runner already reviewed this head (pass force)" }
+
+  /api/inbox/{id}/watch:
+    get:
+      summary: The watcher's runs, observations and proposals for an item
+      operationId: inboxWatch
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The record (runs newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item_id: { type: string }
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        status: { type: string }
+                        runner: { type: string }
+                        summary: { type: string }
+                        fail_reason: { type: string }
+                        cost_usd: { type: number }
+                        created_at: { type: string, format: date-time }
+                  observations: { type: array, items: { $ref: "#/components/schemas/WatchObservation" } }
+                  proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
+                  skipped: { type: string, description: Why no automatic watch ran for the item }
+        "401": { description: Unauthorized }
+        "404": { description: Not found or out of scope }
+    post:
+      summary: Watch a closed item now (approver)
+      description: Queues a watch of a done or discarded item. Audited as watch.run.
+      operationId: inboxWatchRun
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                runner: { type: string, description: "Omit for the watcher setting's runner, else the first review runner" }
+      responses:
+        "201":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_id: { type: string }
+                  runner: { type: string }
+        "400": { description: "The item is not closed, or no runner" }
+        "401": { description: Unauthorized }
+        "403": { description: Requires the approver permission }
+        "404": { description: Not found or out of scope }
+        "409": { description: A watch of the item is already queued or running }
+
+  /api/watch/proposals:
+    get:
+      summary: The watcher's proposals across items
+      operationId: watchProposals
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string, enum: [open, accepted, dismissed] } }
+      responses:
+        "200":
+          description: Proposals, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
+        "401": { description: Unauthorized }
+
+  /api/watch/proposals/{id}/accept:
+    post:
+      summary: Accept a proposal (approver)
+      description: "A repository proposal opens a new inbox item with the proposal as its brief; other targets are only marked. Audited as watch.accept."
+      operationId: watchAccept
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "The proposal, decided", content: { application/json: { schema: { $ref: "#/components/schemas/WatchProposal" } } } }
+        "403": { description: Requires the approver permission }
+        "404": { description: Not found or out of scope }
+        "409": { description: Already decided }
+
+  /api/watch/proposals/{id}/dismiss:
+    post:
+      summary: Dismiss a proposal (approver)
+      description: Audited as watch.dismiss.
+      operationId: watchDismiss
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "The proposal, decided", content: { application/json: { schema: { $ref: "#/components/schemas/WatchProposal" } } } }
+        "403": { description: Requires the approver permission }
+        "404": { description: Not found or out of scope }
+        "409": { description: Already decided }
 
   /api/inbox/{id}/retry:
     post:
@@ -4673,6 +4865,31 @@ components:
         the accessible workspaces), by-id operations return 404, and writes
         require workspace_id for every principal including root.
   schemas:
+    CaptureInput:
+      type: object
+      required: [prompt]
+      properties:
+        prompt: { type: string, description: "As typed; the first 32 KB are kept" }
+        context: { type: string, description: "The agent's message the prompt answered; its last 2 KB are kept" }
+        workspace_id: { type: string }
+        branch: { type: string }
+        session_id: { type: string }
+        agent: { type: string, description: "The agent CLI, e.g. claude-code" }
+        host: { type: string }
+    Capture:
+      type: object
+      properties:
+        id: { type: string }
+        person: { type: string }
+        key_id: { type: string }
+        workspace_id: { type: string }
+        branch: { type: string }
+        session_id: { type: string }
+        agent: { type: string }
+        host: { type: string }
+        prompt: { type: string }
+        context: { type: string }
+        captured_at: { type: string, format: date-time }
     WorkerPause:
       type: object
       description: A pause in force on a worker
@@ -4835,7 +5052,49 @@ components:
         second_opinion_runner: { type: string, description: "Default runner for second opinions; none or empty clears it" }
         needs_stages: { type: array, items: { type: string, enum: [plan, implement, review, qa] }, description: "The stages in which an item's needed labels bind its runs to a labelled worker. Empty or left out: not set at this level (nothing set anywhere = every stage). synthesize and compare count as plan, a second opinion as review, a review of an existing branch as implement. The document is replaced whole: send it on every save" }
         code_index: { type: boolean, description: "Workspaces only (groups refuse it): idle workers keep the workspace's code index fresh. The document is replaced whole — send it on every save." }
+        watch: { $ref: "#/components/schemas/WatchSettings" }
         via: { type: string, description: Surface label for the audit log }
+    WatchSettings:
+      type: object
+      description: "The watcher: an agent reads a closed item's record and proposes changes. Left out = not set at this level (a workspace takes its group's, else off). A workspace's setting replaces its group's as a whole. The document is replaced whole: send it on every save."
+      properties:
+        mode: { type: string, enum: [off, close], description: "close = watch each item that went through the pipeline when it closes" }
+        runner: { type: string, description: "Runner the watcher uses; empty = the first runner of the review stage" }
+        budget_usd: { type: number, description: "Dollars a UTC day the automatic watches of a workspace may cost; 0 = the default, 5" }
+    WatchObservation:
+      type: object
+      properties:
+        id: { type: string }
+        run_id: { type: string }
+        kind: { type: string, enum: [question, stop, cost, finding, setup, outcome, other, proposal], description: "proposal = a proposal the server could not accept, kept as an observation" }
+        text: { type: string }
+        evidence: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+    WatchProposal:
+      type: object
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        item_id: { type: string }
+        run_id: { type: string }
+        target: { type: string, enum: [repository, brief, config, pipeline] }
+        name: { type: string, description: "The file, brief, config field or stage" }
+        change: { type: string }
+        why: { type: string }
+        evidence: { type: array, items: { type: string } }
+        same_as: { type: string, description: An earlier proposal this one repeats }
+        state: { type: string, enum: [open, accepted, dismissed] }
+        decision:
+          type: object
+          properties:
+            kind: { type: string, enum: [accepted, dismissed] }
+            actor: { type: string }
+            via: { type: string }
+            note: { type: string }
+            result: { type: string, description: "The inbox item an accepted repository proposal opened" }
+            created_at: { type: string, format: date-time }
+        repeats: { type: array, items: { type: string }, description: Later proposals that repeat this one }
+        created_at: { type: string, format: date-time }
     PipelineBrief:
       type: object
       description: One revision of a brief held on the server. The text is only in a single brief's read.
@@ -4870,6 +5129,7 @@ components:
             second_opinion_runner: { type: string }
             code_index: { type: boolean }
             needs_stages: { type: array, items: { type: string } }
+            watch: { $ref: "#/components/schemas/WatchSettings" }
         indexable_by: { type: array, items: { type: string }, description: "Workspace only: workers whose recent claims say they can fetch and index this repo" }
         effective:
           type: object
@@ -4885,6 +5145,8 @@ components:
         second_opinion_source: { type: string }
         effective_needs_stages: { type: array, items: { type: string }, description: "Workspace only: the stages an item's needed labels bind; empty = every stage" }
         needs_stages_source: { type: string }
+        effective_watch: { $ref: "#/components/schemas/WatchSettings" }
+        watch_source: { type: string }
         agents_default_source: { type: string }
         groups:
           type: array
@@ -5196,6 +5458,7 @@ components:
             delegate: { type: boolean }
             admin: { type: boolean }
             worker: { type: boolean, description: "A pipeline worker's key: the only kind given the credentials the server holds for runs" }
+            person: { type: string, description: "Who the key belongs to: the person its captured prompts are recorded under (\"\" = no one)" }
             workspaces: { type: array, items: { type: string } }
             capabilities: { type: array, nullable: true, items: { type: string }, description: "null = full access. whoami answers every authenticated key, whatever its capabilities." }
         run:
@@ -5227,6 +5490,7 @@ components:
         delegate: { type: boolean, description: "May name the person it acts for (X-Skopos-On-Behalf-Of)" }
         admin: { type: boolean, description: "May change policy and configuration within its scope; root implies it. Never for agent or worker keys" }
         worker: { type: boolean, description: "A pipeline worker's key. A claim answer carries the credentials of a workspace's MCP servers only for such a key (or root); any other key gets no runs of a workspace whose MCP servers the server holds. Never together with approver or admin" }
+        person: { type: string, description: "Who the key belongs to: the person its captured prompts are recorded under (\"\" = no one)" }
         capabilities:
           type: array
           nullable: true
@@ -5282,6 +5546,7 @@ components:
         delegate: { type: boolean, description: "Grant the delegate permission (X-Skopos-On-Behalf-Of)" }
         admin: { type: boolean, description: "Grant the admin permission (change policy and configuration within the key's scope)" }
         worker: { type: boolean, description: "Mark it as a pipeline worker's key (see ApiKey.worker); refused with approver or admin" }
+        person: { type: string, description: "Who the key belongs to: the person its captured prompts are recorded under (\"\" = no one)" }
         capabilities: { type: array, items: { type: string }, description: "Limit the key (see ApiKey.capabilities); none = full access" }
         preset: { type: string, enum: [agent, integration], description: "A named capability set joined with capabilities. agent = mcp, code:read, blackboard:write, plans:write, status:read, inbox:read. integration = rest, inbox:write, plans:read, runs:read, events:read" }
 

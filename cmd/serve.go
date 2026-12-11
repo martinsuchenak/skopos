@@ -24,6 +24,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/audit"
 	"github.com/martinsuchenak/skopos/internal/auth"
 	"github.com/martinsuchenak/skopos/internal/blackboard"
+	"github.com/martinsuchenak/skopos/internal/captures"
 	"github.com/martinsuchenak/skopos/internal/cards"
 	"github.com/martinsuchenak/skopos/internal/cleanup"
 	"github.com/martinsuchenak/skopos/internal/codeindex"
@@ -49,6 +50,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/schedules"
 	"github.com/martinsuchenak/skopos/internal/secretbox"
 	"github.com/martinsuchenak/skopos/internal/status"
+	"github.com/martinsuchenak/skopos/internal/watch"
 	"github.com/martinsuchenak/skopos/internal/workspaces"
 	"github.com/martinsuchenak/skopos/internal/wsconfig"
 	appweb "github.com/martinsuchenak/skopos/web"
@@ -199,6 +201,19 @@ func serveCmd() *cli.Command {
 				ConfigPath:   []string{"cleanup.run_logs_days"},
 				EnvVars:      []string{"CLEANUP_RUN_LOGS_DAYS"},
 			},
+			&cli.IntFlag{
+				Name:         "cleanup-captures-days",
+				DefaultValue: captures.DefaultDays,
+				Usage:        "Days the operator's captured prompts are kept (0 keeps them)",
+				ConfigPath:   []string{"cleanup.captures_days"},
+				EnvVars:      []string{"CLEANUP_CAPTURES_DAYS"},
+			},
+			&cli.StringFlag{
+				Name:       "owner",
+				Usage:      "The person the root key belongs to: what root's captures are recorded under (default: root)",
+				ConfigPath: []string{"server.owner"},
+				EnvVars:    []string{"SKOPOS_OWNER"},
+			},
 			&cli.StringFlag{
 				Name:       "integrations-key",
 				Usage:      "The server's secret key: it encrypts the secrets skopos stores (webhook secrets, MCP server credentials). Without it webhooks are off and no secret can be stored. Change it only by rotating (see --integrations-previous-key)",
@@ -286,6 +301,7 @@ func serveCmd() *cli.Command {
 			// authorized() re-authenticates with it (defense in depth behind
 			// the router middleware) and must resolve DB keys, not just root.
 			authn := auth.NewAuthenticator(apiKey, apikeys.NewStorage(sqlDB))
+			authn.SetOwner(cmd.GetString("owner"))
 			// A run's agent token authenticates as that run (run tokens).
 			authn.SetRunLookup(runs.NewStorage(sqlDB))
 
@@ -445,6 +461,7 @@ func serveCmd() *cli.Command {
 				cleanupRetention := time.Duration(retentionDays) * 24 * time.Hour
 				cleanup.NewCleaner(sqlDB, cleanupRetention, log, hub).
 					SetRecordAges(days(cmd.GetInt("cleanup-items-days")), days(cmd.GetInt("cleanup-run-logs-days"))).
+					SetCapturesAge(days(cmd.GetInt("cleanup-captures-days"))).
 					Start(ctx)
 			}
 			go cleanup.LogSizes(ctx, sqlDB, log)
@@ -789,9 +806,25 @@ func serveCmd() *cli.Command {
 			}).Post)
 			// GET /api/inbox/{id}/report: the item's record as one
 			// document, for a person to keep and another system to fetch.
-			reportHandler := itemreport.NewHandler(&itemreport.Service{
+			reportService := &itemreport.Service{
 				Items: inboxService, Plans: plansService, Runs: runsService, Questions: qaService, Findings: findingsService, Approvals: approvalsService, Audit: auditService,
+			}
+			reportHandler := itemreport.NewHandler(reportService)
+			// The watcher: a read-only run reads a closed item's record and
+			// proposes changes (internal/watch). Its result is recorded with
+			// the run's report; watches start by themselves where the
+			// workspace's watch.mode is close.
+			watchService := watch.NewService(sqlDB, inboxService, runsService, pipelineService)
+			watchService.SetAuditRecorder(auditService)
+			watchService.SetReads(watch.Reads{
+				Report: reportService.Build,
+				Log: func(ctx context.Context, runID string, after int64) (*runs.LogPage, error) {
+					return runsService.ReadLog(ctx, runID, after, 0, 0)
+				},
+				Questions: inboxService.SearchQuestions,
 			})
+			runsService.SetWatchRecorder(watch.Recorder{})
+			watchService.Start(ctx)
 			inboxHandler.SetReportHandler(reportHandler.Get)
 			inboxHandler.SetSummaryHandler(reportHandler.Summary)
 			runsHandler := runs.NewHandler(runsService)
@@ -892,6 +925,8 @@ func serveCmd() *cli.Command {
 			}
 			schedulesService.Start(ctx)
 			routes.RegisterScheduleRoutes(apiMux, schedules.NewHandler(schedulesService, authn))
+			routes.RegisterWatchRoutes(apiMux, watch.NewHandler(watchService))
+			routes.RegisterCaptureRoutes(apiMux, captures.NewHandler(captures.NewService(sqlDB)))
 			fleetService := fleetfile.NewService(apiKeysService, workspacesService, pipelineService, configService)
 			fleetService.SetAuditSink(auditService)
 			routes.RegisterConfigRoutes(apiMux, wsconfig.NewHandler(configService, authn), fleetfile.NewHandler(fleetService, authn), secretbox.NewHandler(keyRotator, authn))
@@ -915,6 +950,7 @@ func serveCmd() *cli.Command {
 				mcp.SetLeanToolset(true)
 			}
 			mcp.SetPipelineReader(pipelineService)
+			mcp.SetWatchReader(watchService)
 			mcpHandler := mcp.NewMCPHandler(statusService, blackboardService, plansService, inboxService, codeIndexService, workspacesService)
 			mcpHandler = rest.BodyLimit(noBrowserOrigin(mcpHandler))
 			mcpHandler = authn.Middleware(mcpHandler)

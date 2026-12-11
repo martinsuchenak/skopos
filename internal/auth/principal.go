@@ -52,6 +52,10 @@ type Principal struct {
 	// Capabilities limit the key's surfaces and areas (capabilities.go);
 	// nil = not capped (full access).
 	Capabilities map[string]struct{}
+	// Person is who the key belongs to: the key's `person`, or for root the
+	// server's owner (`server.owner`). "" = no one named. Not the same as
+	// OnBehalfOf, which a delegate names per request.
+	Person string
 }
 
 // RunIdentity is the run behind a run principal.
@@ -132,6 +136,7 @@ type KeyInfo struct {
 	Delegate      bool
 	Admin         bool
 	Worker        bool
+	Person        string // who the key belongs to ("" = no one named)
 	Workspaces    []string
 	Capabilities  []string // nil = full access
 }
@@ -163,6 +168,7 @@ type KeyToucher interface {
 // root credential (empty = authentication disabled, loopback dev mode).
 type Authenticator struct {
 	rootKey string
+	owner   string // the person root acts as (server.owner)
 	lookup  KeyLookup
 	runs    RunLookup
 	touched map[string]time.Time
@@ -172,6 +178,10 @@ type Authenticator struct {
 func NewAuthenticator(rootKey string, lookup KeyLookup) *Authenticator {
 	return &Authenticator{rootKey: rootKey, lookup: lookup, touched: map[string]time.Time{}}
 }
+
+// SetOwner names the person the root key belongs to (server.owner): root
+// principals carry it as Person.
+func (a *Authenticator) SetOwner(person string) { a.owner = strings.TrimSpace(person) }
 
 // SetRunLookup lets run agent tokens (RunTokenPrefix) authenticate. Without
 // it they are refused like any unknown credential.
@@ -207,13 +217,13 @@ func (a *Authenticator) Authenticate(r *http.Request) *Principal {
 		if strings.HasPrefix(cred, RunTokenPrefix) {
 			return a.runPrincipal(r.Context(), cred)
 		}
-		return &Principal{Root: true}
+		return &Principal{Root: true, Person: a.owner}
 	}
 	if cred == "" {
 		return nil
 	}
 	if subtle.ConstantTimeCompare([]byte(cred), []byte(a.rootKey)) == 1 {
-		return &Principal{Root: true}
+		return &Principal{Root: true, Person: a.owner}
 	}
 	if strings.HasPrefix(cred, RunTokenPrefix) {
 		return a.runPrincipal(r.Context(), cred)
@@ -236,6 +246,7 @@ func (a *Authenticator) Authenticate(r *http.Request) *Principal {
 		Delegate:      info.Delegate,
 		Admin:         info.Admin,
 		Worker:        info.Worker,
+		Person:        info.Person,
 		Workspaces:    make(map[string]struct{}, len(info.Workspaces)),
 	}
 	for _, w := range info.Workspaces {

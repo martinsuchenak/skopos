@@ -816,3 +816,81 @@ CREATE TABLE IF NOT EXISTS webhook_attempts (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_webhook_attempts_delivery ON webhook_attempts(delivery_id, at_ms);
+
+-- Captures: the operator's own words in hands-on agent sessions, sent by the
+-- prompt hook (`skopos capture hook`) — the raw evidence a later step
+-- distils into preferences the person confirms (tmp design: the operator's
+-- brain). Recorded under the key's person; credential-like text masked
+-- before it is stored; dropped cleanup.captures_days after capture.
+CREATE TABLE IF NOT EXISTS captures (
+    id           TEXT PRIMARY KEY,
+    person       TEXT NOT NULL,
+    key_id       TEXT NOT NULL,
+    workspace_id TEXT NOT NULL DEFAULT '',
+    branch       TEXT NOT NULL DEFAULT '',
+    session_id   TEXT NOT NULL DEFAULT '',
+    agent        TEXT NOT NULL DEFAULT '',
+    host         TEXT NOT NULL DEFAULT '',
+    prompt       TEXT NOT NULL,
+    context      TEXT NOT NULL DEFAULT '',
+    captured_ms  INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_captures_person ON captures(person, captured_ms);
+CREATE INDEX IF NOT EXISTS idx_captures_time ON captures(captured_ms);
+
+-- The watcher (stage `watch`, internal/watch): what a watch run noticed
+-- about a closed item and the changes it proposes. Append-only; a
+-- proposal's state is derived from its updates (a person's accept or
+-- dismiss). Kept out of the item's text, which later runs read as
+-- instructions; deleted with the item.
+CREATE TABLE IF NOT EXISTS watch_observations (
+    id           TEXT    PRIMARY KEY,
+    workspace_id TEXT    NOT NULL,
+    item_id      TEXT    NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
+    run_id       TEXT    NOT NULL,
+    kind         TEXT    NOT NULL,
+    text         TEXT    NOT NULL,
+    evidence     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
+    created_ms   INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_watch_observations_item ON watch_observations(item_id, created_ms);
+
+CREATE TABLE IF NOT EXISTS watch_proposals (
+    id           TEXT    PRIMARY KEY,
+    workspace_id TEXT    NOT NULL,
+    item_id      TEXT    NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
+    run_id       TEXT    NOT NULL,
+    target       TEXT    NOT NULL CHECK (target IN ('repository', 'brief', 'config', 'pipeline')),
+    name         TEXT    NOT NULL,
+    change       TEXT    NOT NULL,
+    why          TEXT    NOT NULL DEFAULT '',
+    evidence     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
+    same_as      TEXT    NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_watch_proposals_item ON watch_proposals(item_id, created_ms);
+CREATE INDEX IF NOT EXISTS idx_watch_proposals_ws ON watch_proposals(workspace_id, created_ms);
+
+CREATE TABLE IF NOT EXISTS watch_proposal_updates (
+    id           TEXT    PRIMARY KEY,
+    proposal_id  TEXT    NOT NULL REFERENCES watch_proposals(id) ON DELETE CASCADE,
+    kind         TEXT    NOT NULL CHECK (kind IN ('accepted', 'dismissed')),
+    actor        TEXT    NOT NULL,
+    via          TEXT    NOT NULL DEFAULT '',
+    note         TEXT    NOT NULL DEFAULT '',
+    result       TEXT    NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_watch_proposal_updates ON watch_proposal_updates(proposal_id, created_ms);
+
+-- An automatic watch that did not run (budget spent, no runner): one row per
+-- item, so the sweep asks once and the item says why.
+CREATE TABLE IF NOT EXISTS watch_skips (
+    item_id      TEXT    PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    reason       TEXT    NOT NULL,
+    created_ms   INTEGER NOT NULL
+) STRICT;
