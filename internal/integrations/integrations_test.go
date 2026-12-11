@@ -692,3 +692,17 @@ func TestWebhookSecretsSurviveAKeyRotation(t *testing.T) {
 		t.Fatalf("a delivery after both rotations is signed with the new and the old secret: %d requests", st.rcv.count())
 	}
 }
+
+// The watcher's period item is no one's work: its run events are not kept.
+func TestPeriodItemEmitsNothing(t *testing.T) {
+	st := newStack(t)
+	if _, err := st.db.Exec(`INSERT INTO inbox_items (id, workspace_id, title, author_agent_id, status, kind, created_at, updated_at)
+		VALUES ('p1', 'ws', 'Watcher: the week', 'watcher', 'done', 'period', '2026-12-14T07:00:00.000000000Z', '2026-12-14T07:00:00.000000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	st.emit(t, Event{Type: TypeRunStarted, WorkspaceID: "ws", ItemID: "p1"})
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM integration_events`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("events for a period item: %d %v", n, err)
+	}
+}

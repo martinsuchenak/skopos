@@ -53,6 +53,25 @@ func (h *Handler) Run(w http.ResponseWriter, r *http.Request) {
 	rest.RespondJSON(w, http.StatusCreated, map[string]any{"run_id": run.ID, "runner": run.Runner})
 }
 
+// Period handles POST /api/watch/period: a watch over the items a
+// workspace closed in the last seven days, now.
+func (h *Handler) Period(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+		Runner      string `json:"runner"`
+	}
+	if err := rest.DecodeJSON(w, r, &req); err != nil {
+		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	run, err := h.service.RunPeriod(r.Context(), req.WorkspaceID, req.Runner, rest.Via(r))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusCreated, map[string]any{"run_id": run.ID, "runner": run.Runner, "item_id": run.ItemID})
+}
+
 // Item handles GET /api/inbox/{id}/watch: the watcher's runs,
 // observations and proposals for an item.
 func (h *Handler) Item(w http.ResponseWriter, r *http.Request) {

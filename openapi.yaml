@@ -3098,6 +3098,37 @@ paths:
                   proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
         "401": { description: Unauthorized }
 
+  /api/watch/period:
+    post:
+      summary: Watch the items a workspace closed in the last seven days (approver)
+      description: "Queues a watch over the workspace's items closed through the pipeline in the last seven days, carried by a hidden item that the inbox does not list. The watch mode and the day's budget do not apply. Audited as watch.run."
+      operationId: watchPeriod
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace_id]
+              properties:
+                workspace_id: { type: string }
+                runner: { type: string, description: "The runner; empty = watch.runner, else the workspace's first review runner" }
+      responses:
+        "201":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_id: { type: string }
+                  runner: { type: string }
+                  item_id: { type: string, description: The period's hidden item }
+        "400": { description: Nothing closed in the period, or no runner }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope or not an approver }
+
   /api/watch/stats:
     get:
       summary: What became of the watcher's proposals in a workspace
@@ -5141,7 +5172,7 @@ components:
       type: object
       description: "The watcher: an agent reads a closed item's record and proposes changes. Left out = not set at this level (a workspace takes its group's, else off). A workspace's setting replaces its group's as a whole. The document is replaced whole: send it on every save."
       properties:
-        mode: { type: string, enum: [off, close, "close,outcome"], description: "close = watch each item that went through the pipeline when it closes; close,outcome = and again when its pull request's outcome differs from the sign-off (closed unmerged, open at 30 days, commits after sign-off)" }
+        mode: { type: string, example: "close,outcome", description: "off, or a comma list (written in this order) of: close = watch each item that went through the pipeline when it closes; outcome = and again when its pull request's outcome differs from the sign-off (closed unmerged, open at 30 days, commits after sign-off) — implies close; period = Mondays, over the items the workspace closed the week before" }
         runner: { type: string, description: "Runner the watcher uses; empty = the first runner of the review stage" }
         budget_usd: { type: number, description: "Dollars a UTC day the automatic watches of a workspace may cost; 0 = the default, 5" }
     WatchObservation:

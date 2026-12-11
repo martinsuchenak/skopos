@@ -231,17 +231,45 @@ func (s *Service) Baseline(ctx context.Context, ws string, months int) ([]Month,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 	out := []Month{}
 	for rows.Next() {
 		var m Month
 		if err := rows.Scan(&m.Month, &m.Items, &m.Done, &m.Discarded, &m.Stops, &m.SendBacks, &m.Questions, &m.FailedRuns, &m.CostUSD, &m.WatchUSD); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		if m.Items > 0 {
 			m.PerItem = m.CostUSD / float64(m.Items)
 		}
 		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	// Weekly watches are carried by a hidden item no month counts: their
+	// cost goes to the month their period ended in.
+	rows, err = s.db.QueryContext(ctx, `
+		SELECT strftime('%Y-%m', w.to_ms / 1000, 'unixepoch'), COALESCE(SUM(r.cost_usd), 0)
+		FROM watch_periods w JOIN runs r ON r.item_id = w.item_id AND r.stage = 'watch'
+		WHERE w.workspace_id = ? AND w.to_ms >= ?
+		GROUP BY 1`, ws, start.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var month string
+		var cost float64
+		if err := rows.Scan(&month, &cost); err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if out[i].Month == month {
+				out[i].WatchUSD += cost
+			}
+		}
 	}
 	return out, rows.Err()
 }

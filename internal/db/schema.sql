@@ -903,6 +903,20 @@ CREATE TABLE IF NOT EXISTS watch_outcomes (
 
 -- The watcher's weekly digest of open proposals: when it was last sent
 -- per workspace (watch.Service.maybeDigest).
+-- watch_periods: the watcher's weekly look at a workspace, carried by a
+-- hidden item (inbox_items.kind = 'period'): the week it covers, and why
+-- no run started (skipped). One per workspace and start.
+CREATE TABLE IF NOT EXISTS watch_periods (
+    item_id      TEXT PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL,
+    from_ms      INTEGER NOT NULL,
+    to_ms        INTEGER NOT NULL,
+    run_id       TEXT NOT NULL DEFAULT '',
+    skipped      TEXT NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_periods_ws ON watch_periods(workspace_id, from_ms);
+
 CREATE TABLE IF NOT EXISTS watch_digests (
     workspace_id TEXT    PRIMARY KEY,
     sent_ms      INTEGER NOT NULL

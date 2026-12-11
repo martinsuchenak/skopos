@@ -31,6 +31,10 @@ import (
 //	                  to their phase on retry or discard on reject
 type Status string
 
+// KindPeriod marks the watcher's hidden item for a weekly watch over a
+// workspace's closed items: done from the start, never listed.
+const KindPeriod = "period"
+
 const (
 	StatusOpen       Status = "open"
 	StatusInProgress Status = "in_progress"
@@ -165,6 +169,9 @@ type Item struct {
 	// StatusSince: when the item entered its status (kept by the database
 	// on every status change): how long it has waited at a gate.
 	StatusSince *time.Time `json:"status_since,omitempty"`
+	// Kind: "" for an item people work; KindPeriod for the watcher's hidden
+	// item that carries a weekly watch (internal/watch).
+	Kind string `json:"kind,omitempty"`
 	// Outcome: what became of the item's branch after sign-off, when the
 	// worker reported it (outcome.go).
 	Outcome *BranchOutcome `json:"outcome,omitempty"`

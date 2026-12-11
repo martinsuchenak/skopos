@@ -27,8 +27,13 @@ versions follow [Semantic Versioning](https://semver.org/).
   counts what became of them and whether an accepted one came back, and
   shows the closed items per month: stops, changes asked, questions,
   failed runs and cost per item. On Mondays the Slack relay posts each
-  workspace's open proposals. API: `/api/watch/proposals`,
-  `/api/watch/stats`, `/api/watch/baseline`.
+  workspace's open proposals. With `period` in the mode (`--watch
+  close,period`) the watcher also looks at each week as a whole, on Mondays,
+  over every item the workspace closed: the same question asked again, a
+  reviewer whose findings are mostly waived, a stage that fails for the
+  same cause. **Watch the last 7 days** in the Watcher view (`POST
+  /api/watch/period`) runs one now. API: `/api/watch/proposals`,
+  `/api/watch/stats`, `/api/watch/baseline`, `/api/watch/period`.
 - **Capturing your corrections in hands-on sessions.** With capture on
   (`client.capture = true` or `SKOPOS_CAPTURE=1`), the Claude Code prompt
   hook sends each prompt you type, with the end of the agent's message it

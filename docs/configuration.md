@@ -528,6 +528,22 @@ pull request. A proposal changes nothing until you accept it.
     the item said, and says what the outcome adds. Each outcome is watched
     once (a later, different outcome is watched again), within the same
     budget.
+  - **Weekly:** with `period` in the mode (`--watch period`, or
+    `close,period`, `close,outcome,period`; "Weekly" in the dialog), the
+    watcher looks at the week as a whole on Mondays from 06:00 UTC: every
+    item the workspace closed through the pipeline in the calendar week
+    before, when there were at least two. It reads each item's numbers
+    (runs, failed runs, stops, changes asked, questions, findings and
+    waivers, cost, outcome, what the item's own watch said), reads the
+    items those point at in full, and proposes what keeps coming back
+    across items: the same question, the same reason for sending a plan
+    back, a reviewer whose findings are mostly waived, a stage that fails
+    for the same cause. An approver can run one over the last seven days
+    with **Watch the last 7 days** in the Watcher view, or `POST
+    /api/watch/period` with `workspace_id`. The week is carried by a
+    hidden item ("Watcher: the week of …"), which the inbox does not list
+    and which sends no webhook events; its proposals show in the Watcher
+    view under that name.
 - **Budget.** Automatic watches stop for the day (UTC) once that day's
   watches of the workspace have cost the budget (default $5). An item
   passed over for the budget is recorded as skipped once (audit
@@ -561,7 +577,8 @@ pull request. A proposal changes nothing until you accept it.
   Decisions are audited (`watch.accept`, `watch.dismiss`), as are watches
   run by hand (`watch.run`) and skipped (`watch.skipped`).
 - **Settings.** The `watch` object of the pipeline settings: `mode` (`off`,
-  `close` or `close,outcome`), `runner`, `budget_usd`. A workspace's setting replaces its
+  or a comma list of `close`, `outcome` and `period`; `outcome` implies
+  `close`), `runner`, `budget_usd`. A workspace's setting replaces its
   group's as a whole. An item is not deleted by the cleanup while a watch
   of it is queued or running.
 

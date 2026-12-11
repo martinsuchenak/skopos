@@ -247,21 +247,49 @@ func FromPrefs(p *runs.WorkspacePrefs) Settings {
 const MaxWatchBudgetUSD = 1000.0
 
 // normalizeWatch checks the watcher's settings (nil = not set).
+// watchMode writes a mode in its one form: "off", or its parts in
+// watchParts order. outcome alone means close too (an outcome watch follows
+// the watch at close).
+func watchMode(in string) (string, error) {
+	in = strings.ReplaceAll(strings.ToLower(in), " ", "")
+	if in == "" || in == WatchOff {
+		return WatchOff, nil
+	}
+	seen := map[string]bool{}
+	for _, p := range strings.Split(in, ",") {
+		if p == "" {
+			continue
+		}
+		if !slices.Contains(watchParts, p) {
+			return "", fmt.Errorf("%w: watch.mode is off or a list of close, outcome and period, not %q", ErrInvalidInput, in)
+		}
+		seen[p] = true
+	}
+	if seen["outcome"] {
+		seen["close"] = true
+	}
+	var parts []string
+	for _, p := range watchParts {
+		if seen[p] {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 {
+		return WatchOff, nil
+	}
+	return strings.Join(parts, ","), nil
+}
+
 func normalizeWatch(in *WatchSettings) (*WatchSettings, error) {
 	if in == nil {
 		return nil, nil
 	}
-	mode := strings.ReplaceAll(strings.ToLower(in.Mode), " ", "")
-	out := &WatchSettings{Mode: mode, Runner: strings.TrimSpace(in.Runner), BudgetUSD: in.BudgetUSD}
-	switch out.Mode {
-	case "":
-		out.Mode = WatchOff
-	case "outcome", "outcome,close":
-		out.Mode = WatchOutcome
-	case WatchOff, WatchClose, WatchOutcome:
-	default:
-		return nil, fmt.Errorf("%w: watch.mode must be off, close or close,outcome, not %q", ErrInvalidInput, in.Mode)
+	out := &WatchSettings{Runner: strings.TrimSpace(in.Runner), BudgetUSD: in.BudgetUSD}
+	mode, err := watchMode(in.Mode)
+	if err != nil {
+		return nil, err
 	}
+	out.Mode = mode
 	if out.Runner != "" && !reRunner.MatchString(out.Runner) {
 		return nil, fmt.Errorf("%w: watch.runner %q: letters, digits, '.', '_' or '-'", ErrInvalidInput, out.Runner)
 	}

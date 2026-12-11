@@ -6,6 +6,7 @@ package pipeline
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/martinsuchenak/skopos/internal/runs"
 )
@@ -58,14 +59,24 @@ type Settings struct {
 }
 
 // Watch modes.
+// Watch modes: "off", or a comma-separated set of when watches run by
+// themselves, written in this order (normalizeWatch):
+//   - close: each item that went through the pipeline, when it closes;
+//   - outcome: again when its pull request's outcome is not "merged as
+//     signed off" (closed unmerged, still open at 30 days, commits added
+//     after sign-off) — only with close;
+//   - period: once a week over every item the workspace closed in the
+//     week before (Mondays, UTC).
 const (
 	WatchOff   = "off"
 	WatchClose = "close"
-	// WatchOutcome: at close, and again when the pull request's outcome
-	// is not "merged as signed off" (closed unmerged, still open at 30
-	// days, commits added after sign-off).
+	// WatchOutcome is close and outcome.
 	WatchOutcome = "close,outcome"
+	WatchPeriod  = "period"
 )
+
+// watchParts is the order a mode's parts are written in.
+var watchParts = []string{"close", "outcome", "period"}
 
 // DefaultWatchBudgetUSD is what a workspace's automatic watches may cost a
 // day when the setting names no budget.
@@ -93,14 +104,29 @@ func (w *WatchSettings) Budget() float64 {
 	return w.BudgetUSD
 }
 
-// On reports whether watches run by themselves at close.
-func (w *WatchSettings) On() bool {
-	return w != nil && (w.Mode == WatchClose || w.Mode == WatchOutcome)
+// has reports whether the mode holds part.
+func (w *WatchSettings) has(part string) bool {
+	if w == nil {
+		return false
+	}
+	for _, p := range strings.Split(w.Mode, ",") {
+		if p == part {
+			return true
+		}
+	}
+	return false
 }
+
+// On reports whether watches run by themselves at close.
+func (w *WatchSettings) On() bool { return w.has("close") }
 
 // OnOutcome reports whether watches also run when the outcome differs from
 // the sign-off.
-func (w *WatchSettings) OnOutcome() bool { return w != nil && w.Mode == WatchOutcome }
+func (w *WatchSettings) OnOutcome() bool { return w.has("outcome") }
+
+// OnPeriod reports whether a weekly watch runs over the workspace's closed
+// items.
+func (w *WatchSettings) OnPeriod() bool { return w.has("period") }
 
 // Empty reports whether the document sets nothing.
 func (st Settings) Empty() bool {

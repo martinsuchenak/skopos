@@ -138,7 +138,7 @@ func (s *Storage) RunInTx(ctx context.Context, fn func(Store) error) error {
 // they became, and a deleted plan leaves the summary NULL (dangling plan_id).
 const itemColumns = `
 	i.id, i.workspace_id, i.title, i.content, i.tags, i.status, i.priority,
-	i.claimed_by_agent_id, i.author_agent_id, i.plan_id, i.slack_thread_ts, i.agents, i.branch, i.ref, i.flow, i.external_url, i.needs, i.auto_approve_by, i.template, i.template_rev, i.created_at, i.updated_at, i.status_since_ms,
+	i.claimed_by_agent_id, i.author_agent_id, i.plan_id, i.slack_thread_ts, i.agents, i.branch, i.ref, i.flow, i.external_url, i.needs, i.auto_approve_by, i.template, i.template_rev, i.created_at, i.updated_at, i.status_since_ms, i.kind,
 	p.name, p.status,
 	o.state, o.pr_url, o.merge_sha, o.head_sha, o.merged_ms, o.closed_ms,
 	oc.last_checked_ms, oc.last_error, oc.tries, oc.next_ms,
@@ -270,7 +270,8 @@ func (s *Storage) ListFiltered(ctx context.Context, f ListFilter) ([]Item, error
 	// The tag filter matches the normalized JSON array with quoted delimiters
 	// (`%"tag"%`): the tag charset excludes the quote, so a match can never
 	// straddle two tags. LIKE wildcards inside the tag are escaped explicitly.
-	var conds []string
+	// The watcher's period items carry a run, not work: never listed.
+	conds := []string{"i.kind = ''"}
 	var args []any
 	if workspaceID != "" {
 		conds = append(conds, "i.workspace_id = ?")
@@ -317,10 +318,7 @@ func (s *Storage) ListFiltered(ctx context.Context, f ListFilter) ([]Item, error
 		args = append(args, `%"`+likeEscape(l)+`"%`)
 	}
 	q := `SELECT ` + itemColumns + `
-		` + itemFrom
-	if len(conds) > 0 {
-		q += " WHERE " + strings.Join(conds, " AND ")
-	}
+		` + itemFrom + " WHERE " + strings.Join(conds, " AND ")
 	if status == string(StatusNeedsYou) {
 		// The queue of what waits for a person: the longest wait first.
 		q += ` ORDER BY i.status_since_ms ASC, i.id ASC`
@@ -642,7 +640,7 @@ func scanItem(row rowScanner) (Item, error) {
 	var tipHead, tipSHA, tipWorker, tipCommits sql.NullString
 	var tipLocal, tipRewritten, tipReported sql.NullInt64
 	if err := row.Scan(&item.ID, &workspace, &item.Title, &item.Content, &tags, &item.Status, &priority,
-		&claimedBy, &item.AuthorAgentID, &planID, &item.SlackThreadTS, &agents, &item.Branch, &item.Ref, &item.Flow, &item.ExternalURL, &needs, &item.AutoApproveBy, &item.Template, &item.TemplateRev, &createdAt, &updatedAt, &statusSince, &planName, &planStatus,
+		&claimedBy, &item.AuthorAgentID, &planID, &item.SlackThreadTS, &agents, &item.Branch, &item.Ref, &item.Flow, &item.ExternalURL, &needs, &item.AutoApproveBy, &item.Template, &item.TemplateRev, &createdAt, &updatedAt, &statusSince, &item.Kind, &planName, &planStatus,
 		&outState, &outPR, &outSHA, &outHead, &outMerged, &outClosed,
 		&checkAt, &checkErr, &checkTries, &checkNext,
 		&tipHead, &tipSHA, &tipWorker, &tipCommits, &tipLocal, &tipRewritten, &tipReported); err != nil {

@@ -642,3 +642,153 @@ func TestRecurrenceIsOneRowPerGroup(t *testing.T) {
 		t.Fatalf("one row for the group, the later copy counted: %+v", st.Recurrence)
 	}
 }
+
+func TestLastWeek(t *testing.T) {
+	for _, now := range []time.Time{
+		time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),   // Monday 00:00
+		time.Date(2026, 12, 20, 23, 59, 0, 0, time.UTC), // Sunday night
+	} {
+		from, to := lastWeek(now)
+		if !from.Equal(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)) || !to.Equal(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%s: %s – %s", now, from, to)
+		}
+	}
+}
+
+// closedAt closes an item that went through the pipeline at a time.
+func closedAt(t *testing.T, conn *sql.DB, id, ws string, at time.Time) {
+	t.Helper()
+	addItem(t, conn, id, ws, "done")
+	addRun(t, conn, "impl-"+id, ws, id, "implement", "succeeded", 1)
+	if _, err := conn.Exec(`UPDATE inbox_items SET status_since_ms = ? WHERE id = ?`, at.UnixMilli(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWeeklyWatch(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn}
+	set := fakeSettings{
+		"weekly": &pipeline.WatchSettings{Mode: "close,period"},
+		"close":  &pipeline.WatchSettings{Mode: pipeline.WatchClose},
+		"one":    &pipeline.WatchSettings{Mode: pipeline.WatchPeriod},
+	}
+	svc := NewService(conn, &fakeItems{db: conn}, q, set)
+	week := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) // in the week of the 7th
+	closedAt(t, conn, "a", "weekly", week)
+	closedAt(t, conn, "b", "weekly", week.Add(time.Hour))
+	closedAt(t, conn, "c", "close", week)
+	closedAt(t, conn, "d", "close", week)
+	closedAt(t, conn, "e", "one", week) // one item is its own watch's
+	closedAt(t, conn, "late", "weekly", time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC))
+
+	svc.now = func() time.Time { return time.Date(2026, 12, 14, 5, 0, 0, 0, time.UTC) }
+	if err := svc.maybePeriods(context.Background()); err != nil || len(q.queued) != 0 {
+		t.Fatalf("before 06:00: %+v %v", q.queued, err)
+	}
+	svc.now = func() time.Time { return time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC) }
+	if err := svc.maybePeriods(context.Background()); err != nil || len(q.queued) != 1 || q.queued[0].WorkspaceID != "weekly" {
+		t.Fatalf("one weekly watch: %+v %v", q.queued, err)
+	}
+	period := q.queued[0].ItemID
+	var kind, status string
+	if err := conn.QueryRow(`SELECT kind, status FROM inbox_items WHERE id = ?`, period).Scan(&kind, &status); err != nil || kind != inbox.KindPeriod || status != "done" {
+		t.Fatalf("the period item: %q %q %v", kind, status, err)
+	}
+	// Hidden from the inbox's lists.
+	items, err := inbox.NewStorage(conn).ListItems(context.Background(), "weekly", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.ID == period {
+			t.Fatal("the period item is listed")
+		}
+	}
+	// Once per week, also after the run finished; and a close sweep never
+	// takes the period item.
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded' WHERE item_id = ?`, period); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.maybePeriods(context.Background()); err != nil || len(q.queued) != 1 {
+		t.Fatalf("again: %+v %v", q.queued, err)
+	}
+
+	// The run reads the period, one of its items, and not another.
+	if _, err := conn.Exec(`UPDATE runs SET result_summary = 'all fine' WHERE id = 'impl-a'`); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetReads(Reads{
+		Report: func(context.Context, string) (*itemreport.Report, error) { return &itemreport.Report{}, nil },
+		Log:    func(context.Context, string, int64) (*runs.LogPage, error) { return &runs.LogPage{}, nil },
+	})
+	var runID string
+	if err := conn.QueryRow(`SELECT id FROM runs WHERE item_id = ?`, period).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := as(&auth.Principal{Run: &auth.RunIdentity{ID: runID, WorkspaceID: "weekly", ItemID: period, Stage: runs.StageWatch}})
+	v, err := svc.Record(ctx)
+	if err != nil || v.Period == nil || v.Report != nil {
+		t.Fatalf("period record: %+v %v", v, err)
+	}
+	if len(v.Period.Items) != 2 || v.Period.Items[0].ID != "b" || v.Period.Items[1].Runs != 1 || v.Period.Items[1].CostUSD != 1 {
+		t.Fatalf("the period's items: %+v", v.Period.Items)
+	}
+	if r, err := svc.ItemRecord(ctx, "a"); err != nil || r.Report == nil {
+		t.Fatalf("an item of the period: %+v %v", r, err)
+	}
+	for _, other := range []string{"late", "c", period} {
+		if _, err := svc.ItemRecord(ctx, other); err == nil {
+			t.Fatalf("%s is not the period's", other)
+		}
+	}
+	if _, err := svc.RunLog(ctx, "impl-a", 1, 0, ""); errors.Is(err, ErrNotFound) {
+		t.Fatalf("a period item's run log: %v", err)
+	}
+	if _, err := svc.RunLog(ctx, "impl-c", 1, 0, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another workspace's run log: %v", err)
+	}
+	// An ordinary watch does not read other items.
+	addRun(t, conn, "w-a", "weekly", "a", runs.StageWatch, "running", 0)
+	if _, err := svc.ItemRecord(as(&auth.Principal{Run: &auth.RunIdentity{ID: "w-a", WorkspaceID: "weekly", ItemID: "a", Stage: runs.StageWatch}}), "b"); err == nil {
+		t.Fatal("an item's watch reads another item")
+	}
+}
+
+func TestWeeklyWatchByHand(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn}
+	svc := NewService(conn, &fakeItems{db: conn}, q, fakeSettings{})
+	if _, err := svc.RunPeriod(as(approver("ws")), "ws", "", "dashboard"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nothing closed: %v", err)
+	}
+	closedAt(t, conn, "a", "ws", time.Now().Add(-time.Hour))
+	if _, err := svc.RunPeriod(as(approver("other")), "ws", "", "dashboard"); err == nil {
+		t.Fatal("another workspace's key")
+	}
+	run, err := svc.RunPeriod(as(approver("ws")), "ws", "", "dashboard")
+	if err != nil || run.Runner != "claude" {
+		t.Fatalf("by hand: %+v %v", run, err)
+	}
+	if p, err := svc.periodOf(context.Background(), run.ItemID); err != nil || p == nil || p.to.Sub(p.from) != 7*24*time.Hour {
+		t.Fatalf("the period: %+v %v", p, err)
+	}
+}
+
+func TestBaselineCountsWeeklyWatchCost(t *testing.T) {
+	conn := testDB(t)
+	q := &fakeQueue{db: conn}
+	svc := NewService(conn, &fakeItems{db: conn}, q, fakeSettings{})
+	closedAt(t, conn, "a", "ws", time.Now().Add(-time.Hour))
+	run, err := svc.RunPeriod(as(approver("ws")), "ws", "", "dashboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`UPDATE runs SET status = 'succeeded', cost_usd = 0.4 WHERE id = ?`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	months, err := svc.Baseline(as(approver("ws")), "ws", 1)
+	if err != nil || len(months) != 1 || months[0].Items != 1 || months[0].WatchUSD != 0.4 {
+		t.Fatalf("the week's watch in the month, its item not: %+v %v", months, err)
+	}
+}

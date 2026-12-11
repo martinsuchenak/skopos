@@ -171,7 +171,8 @@ type WatchProposal = { id: string; item_id: string; item_title?: string; run_id:
 type WatchObservation = { id: string; run_id: string; kind: string; text: string; evidence?: string[] };
 type WatchRunView = { id: string; status: string; runner: string; summary?: string; fail_reason?: string; cost_usd?: number; created_at: string };
 type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string; outcome_skipped?: string };
-// The watcher's pipeline settings (watch.mode off|close, runner, budget).
+// The watcher's pipeline settings (watch.mode off, or close/outcome/period
+// as a comma list; runner, budget).
 type PipeWatch = { mode: string; runner?: string; budget_usd?: number };
 // The Watcher view: proposals of a workspace grouped by what they repeat,
 // the numbers (GET /api/watch/stats) and the months (GET /api/watch/baseline).
@@ -1608,6 +1609,19 @@ const appState = () => ({
     if (this.watcher.ws) return this.watcher.ws;
     const opts = this.workspaceOptions();
     return opts.length ? opts[0].id : '';
+  },
+  // A watch over the items the workspace closed in the last seven days,
+  // now (approver); its proposals land in this view like the others.
+  async watchPeriod() {
+    const ws = this.watcherWorkspace();
+    if (!ws || this.watchBusy) return;
+    this.watchBusy = true;
+    try {
+      const res = await this.authFetch('/api/watch/period', { method: 'POST', body: JSON.stringify({ workspace_id: ws }) });
+      if (!await this.handleBad(res, 'Watch not queued')) return;
+      const out = (await res.json()) as { runner: string };
+      this.notify('Watch of the last seven days queued on ' + out.runner, 'success');
+    } finally { this.watchBusy = false; }
   },
   setWatcherWorkspace(ws: string) { this.watcher.ws = ws; this.fetchWatcher(); },
   setWatcherState(st: string) { this.watcher.state = st; this.fetchWatcher(); },
@@ -4205,9 +4219,13 @@ const appState = () => ({
     return out;
   },
   pipeWatchHint(): string {
-    if (this.pipe.watchMode === 'close,outcome') return 'As at close, and once more when the pull request was closed without merging, stayed open 30 days, or got commits after your sign-off: the watcher then says what the outcome adds.';
-    if (this.pipe.watchMode === 'close') return 'When an item that went through the pipeline is done or discarded, an agent reads its record and proposes changes; you accept or dismiss each. One at a time, within the day\'s budget (default $5).';
-    if (this.pipe.watchMode === 'off') return 'Off here; an approver can still run a watch on a closed item by hand.';
+    const parts = this.pipe.watchMode.split(',');
+    const said: string[] = [];
+    if (parts.includes('close')) said.push('When an item that went through the pipeline is done or discarded, an agent reads its record and proposes changes; you accept or dismiss each.');
+    if (parts.includes('outcome')) said.push('Once more when its pull request was closed without merging, stayed open 30 days, or got commits after your sign-off.');
+    if (parts.includes('period')) said.push('Mondays, over every item the workspace closed the week before: what keeps coming back across items.');
+    if (said.length) return said.join(' ') + ' One watch at a time, within the day\'s budget (default $5).';
+    if (this.pipe.watchMode === 'off') return 'Off here; an approver can still run a watch on a closed item, or over the last seven days, by hand.';
     if (this.pipe.watchInherited) return 'Inherited: ' + this.pipe.watchInherited + '.';
     return 'Not set: off, unless a group sets it.';
   },

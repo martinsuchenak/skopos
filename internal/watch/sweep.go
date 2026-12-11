@@ -34,6 +34,9 @@ func (s *Service) Start(ctx context.Context) {
 				if err := s.Sweep(ctx); err != nil && ctx.Err() == nil {
 					slog.Warn("watch: sweep failed", "err", err)
 				}
+				if err := s.maybePeriods(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("watch: weekly watch failed", "err", err)
+				}
 				if err := s.maybeDigest(ctx); err != nil && ctx.Err() == nil {
 					slog.Warn("watch: digest failed", "err", err)
 				}

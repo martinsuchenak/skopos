@@ -46,7 +46,7 @@ func AgentToolNames(phase string) []string {
 	case "implement":
 		names = append(names, "plan_update_item")
 	case "watch":
-		names = append(names, "watch_record", "watch_run_log", "watch_history")
+		names = append(names, "watch_record", "watch_item_record", "watch_run_log", "watch_history")
 	}
 	return names
 }

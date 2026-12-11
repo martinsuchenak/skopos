@@ -300,7 +300,10 @@ func RunMigrations(db *sql.DB) error {
 	// auto_approve_by: who switched the item's automatic plan approval on
 	// ('' = off).
 	// template, template_rev: the template the item was started from.
-	for _, col := range []string{"branch", "ref", "flow", "external_url", "auto_approve_by", "template", "template_rev"} {
+	// kind: '' = an item people work; 'period' = the watcher's hidden item
+	// that carries a weekly watch over a workspace's closed items (never
+	// listed, no integration events).
+	for _, col := range []string{"branch", "ref", "flow", "external_url", "auto_approve_by", "template", "template_rev", "kind"} {
 		if err := ensureColumn(db, "inbox_items", col, "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return err
 		}

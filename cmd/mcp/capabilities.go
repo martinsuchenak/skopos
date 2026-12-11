@@ -75,6 +75,7 @@ var toolNeeds = map[string][]need{
 	// own item; a run's preset holds neither area, so toolAllowed lets a
 	// watch run through by its stage.
 	"watch_record":       {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	"watch_item_record":  {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"watch_run_log":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"watch_history":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"workspace_pipeline": {{auth.AreaWorkspaces, false}},

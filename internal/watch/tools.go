@@ -49,9 +49,12 @@ func internal(ctx context.Context) context.Context { return auth.WithPrincipal(c
 // RecordView is what watch_record answers: the item's report and what
 // earlier watches of the item said, so a later one (at the outcome) says
 // what is new instead of repeating them.
+// A weekly watch's item is the period's: it gets Period instead of a
+// report, and reads each item with watch_item_record.
 type RecordView struct {
-	Report         *itemreport.Report `json:"report"`
+	Report         *itemreport.Report `json:"report,omitempty"`
 	EarlierWatches []EarlierWatch     `json:"earlier_watches,omitempty"`
+	Period         *PeriodView        `json:"period,omitempty"`
 }
 
 // EarlierWatch is one finished watch of the item, oldest first.
@@ -70,18 +73,45 @@ func (s *Service) Record(ctx context.Context) (*RecordView, error) {
 	if err != nil {
 		return nil, err
 	}
+	p, err := s.periodOf(ctx, run.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		pv, err := s.periodView(ctx, p, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		return &RecordView{Period: pv}, nil
+	}
+	return s.itemRecord(ctx, run.ItemID, run.ID)
+}
+
+// itemRecord is an item's report and its finished watches other than
+// skipRun, oldest first.
+func (s *Service) itemRecord(ctx context.Context, itemID, skipRun string) (*RecordView, error) {
 	if s.reads.Report == nil {
 		return nil, fmt.Errorf("%w: the item report is not available", ErrNotFound)
 	}
-	rep, err := s.reads.Report(internal(ctx), run.ItemID)
+	rep, err := s.reads.Report(internal(ctx), itemID)
 	if err != nil {
 		return nil, err
 	}
 	v := &RecordView{Report: rep}
-	rows, err := s.db.QueryContext(ctx, `
+	v.EarlierWatches, err = s.earlierWatches(ctx, `
 		SELECT id, result_summary, created_at FROM runs
 		WHERE item_id = ? AND stage = ? AND status = 'succeeded' AND id <> ?
-		ORDER BY created_at, id`, run.ItemID, runs.StageWatch, run.ID)
+		ORDER BY created_at, id`, itemID, runs.StageWatch, skipRun)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// earlierWatches reads watch runs (query selects id, summary, created_at)
+// with what each observed and proposed.
+func (s *Service) earlierWatches(ctx context.Context, query string, args ...any) ([]EarlierWatch, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +132,7 @@ func (s *Service) Record(ctx context.Context) (*RecordView, error) {
 	}
 	_ = rows.Close()
 	for i := range earlier {
+		var err error
 		if earlier[i].Observations, err = s.observations(ctx, `WHERE run_id = ?`, earlier[i].RunID); err != nil {
 			return nil, err
 		}
@@ -109,8 +140,7 @@ func (s *Service) Record(ctx context.Context) (*RecordView, error) {
 			return nil, err
 		}
 	}
-	v.EarlierWatches = earlier
-	return v, nil
+	return earlier, nil
 }
 
 // RunLog is the watch_run_log tool: lines of one of the item's runs,
@@ -123,7 +153,7 @@ func (s *Service) RunLog(ctx context.Context, runID string, from, to int, patter
 	}
 	runID = strings.TrimSpace(runID)
 	var item string
-	if err := s.db.QueryRowContext(ctx, `SELECT item_id FROM runs WHERE id = ?`, runID).Scan(&item); err != nil || item != run.ItemID {
+	if err := s.db.QueryRowContext(ctx, `SELECT item_id FROM runs WHERE id = ?`, runID).Scan(&item); err != nil || !s.mayRead(ctx, run, item) {
 		return "", fmt.Errorf("%w: run %s is not one of this item's runs", ErrNotFound, runID)
 	}
 	if s.reads.Log == nil {
@@ -259,6 +289,16 @@ func (s *Service) History(ctx context.Context, query string) (*History, error) {
 	}
 	h.Proposals = props
 	return h, nil
+}
+
+// mayRead reports whether a watch run may read an item's runs: its own
+// item, or for a weekly watch an item of its period.
+func (s *Service) mayRead(ctx context.Context, run *auth.RunIdentity, item string) bool {
+	if item == run.ItemID {
+		return true
+	}
+	p, err := s.periodOf(ctx, run.ItemID)
+	return err == nil && p != nil && s.inPeriod(ctx, p, item)
 }
 
 func likeEscape(s string) string {

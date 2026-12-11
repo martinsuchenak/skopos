@@ -40,7 +40,13 @@ func (w *Worker) stageWatch(ctx context.Context, run *Run, log *slog.Logger) err
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	prompt, err := renderPrompt("watch.md", map[string]any{"ItemID": run.ItemID, "Title": item.Title, "Status": item.Status})
+	// A weekly watch's item is the period's, done from the start: it reads
+	// the period's items instead of one.
+	file := "watch.md"
+	if item.Kind == "period" {
+		file = "watch_period.md"
+	}
+	prompt, err := renderPrompt(file, map[string]any{"ItemID": run.ItemID, "Title": item.Title, "Status": item.Status})
 	if err != nil {
 		return err
 	}

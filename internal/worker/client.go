@@ -815,6 +815,9 @@ type Item struct {
 	Branch string `json:"branch"`
 	Ref    string `json:"ref"`
 	Flow   string `json:"flow"`
+	// Kind "period": the watcher's item for a weekly watch over the
+	// workspace's closed items.
+	Kind string `json:"kind,omitempty"`
 }
 
 type Plan struct {

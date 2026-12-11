@@ -879,6 +879,7 @@
                             <option value="">All</option>
                         </select>
                         <button type="button" @click="fetchWatcher()" class="btn btn-sm btn-ghost">Refresh</button>
+                        <button type="button" x-show="canApprove() && watcherWorkspace()" @click="watchPeriod()" :disabled="watchBusy" class="btn btn-sm" title="An agent reads every item the workspace closed in the last seven days and proposes what keeps coming back">Watch the last 7 days</button>
                     </div>
                 </div>
                 <p x-show="!watcherWorkspace()" class="empty-state">No workspace to show.</p>
@@ -1419,9 +1420,12 @@
                                 <option value="off">Off</option>
                                 <option value="close">When an item closes</option>
                                 <option value="close,outcome">When it closes and when its outcome differs</option>
+                                <option value="period">Weekly, over the items closed</option>
+                                <option value="close,period">When it closes, and weekly</option>
+                                <option value="close,outcome,period">When it closes, its outcome differs, and weekly</option>
                             </select>
                             <input type="text" list="pipe-runners" x-model="pipe.watchRunner" x-show="pipe.watchMode" class="fld max-w-40" placeholder="review runner" autocomplete="off" aria-label="Runner the watcher uses (empty: the first review runner)" />
-                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode === 'close' || pipe.watchMode === 'close,outcome'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
+                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode && pipe.watchMode !== 'off'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
                         </div>
                         <p id="pipe-watch-hint" class="mt-1 text-xs text-zinc-500" x-text="pipeWatchHint()"></p>
                     </fieldset>

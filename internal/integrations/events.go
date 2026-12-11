@@ -125,11 +125,16 @@ func insert(ctx context.Context, db DB, ev Event, now time.Time) error {
 	}
 	if ev.ItemID != "" {
 		data["item_id"] = ev.ItemID
-		var ws, ref, extURL, status sql.NullString
-		err := db.QueryRowContext(ctx, `SELECT workspace_id, ref, external_url, status FROM inbox_items WHERE id = ?`, ev.ItemID).
-			Scan(&ws, &ref, &extURL, &status)
+		var ws, ref, extURL, status, kind sql.NullString
+		err := db.QueryRowContext(ctx, `SELECT workspace_id, ref, external_url, status, kind FROM inbox_items WHERE id = ?`, ev.ItemID).
+			Scan(&ws, &ref, &extURL, &status, &kind)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("reading the event's item: %w", err)
+		}
+		if kind.String != "" {
+			// The watcher's period item is no work of anyone's: other
+			// systems hear nothing of it.
+			return nil
 		}
 		if ev.WorkspaceID == "" {
 			ev.WorkspaceID = ws.String
