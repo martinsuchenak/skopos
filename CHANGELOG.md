@@ -42,7 +42,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   (`cleanup.captures_days`) and readable by their person and root only
   (`skopos capture list|forget`, `/api/captures`). A prompt starting with
   `#nocapture` is never sent; run tokens and worker keys cannot capture.
-  They are the record preferences are distilled from.
+  They are the record preferences are distilled from. `skopos install
+  --agent codex` registers a codex prompt hook that captures the same way;
+  an opencode session is sent after it ends with `opencode export <session>
+  | skopos capture transcript -` (each prompt keeps its time and is
+  recorded once).
 - **Preferences.** A distil run reads one person's captured prompts and
   gate decisions in a workspace and proposes preferences: short
   statements of how they want agents to work, each resting on the captures
@@ -56,8 +60,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   `skopos_context` for hands-on sessions. A distil runs weekly with
   `distil` in the watcher's mode (Mondays, per person with five or more
   captures since their last), or by hand (**Distil my captures now**,
-  `POST /api/preferences/distil`). API: `/api/preferences`,
-  `/api/preferences/applying`, `/api/preferences/{id}/confirm|dismiss|retire`.
+  `POST /api/preferences/distil`). Each distil also counts the period's
+  corrections and the ones that repeat a confirmed preference: a confirmed
+  preference shows how often it came back, and the view lists your
+  corrections per session over time. API: `/api/preferences`,
+  `/api/preferences/applying`, `/api/preferences/trend`,
+  `/api/preferences/{id}/confirm|dismiss|retire`.
 - **A person per API key**: `skopos key create|edit --person`, and
   `server.owner` (`--owner`, `SKOPOS_OWNER`) for the root key.
 

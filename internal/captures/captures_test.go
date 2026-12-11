@@ -171,3 +171,28 @@ func TestMaskBeforeCut(t *testing.T) {
 		t.Fatalf("a piece of the token survived the cut: %q … %q", c.Prompt[len(c.Prompt)-40:], c.Context[:40])
 	}
 }
+
+// A prompt sent after its session keeps its own time (within 30 days) and
+// is recorded once per source id.
+func TestCaptureSourceAndTime(t *testing.T) {
+	s := NewService(testDB(t))
+	ann := person("ann")
+	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Millisecond)
+	c, err := s.Capture(as(ann), Input{Prompt: "no", SourceID: "opencode:m1", CapturedAt: at})
+	if err != nil || !c.CapturedAt.Equal(at) {
+		t.Fatalf("capture = %+v, %v", c, err)
+	}
+	if _, err := s.Capture(as(ann), Input{Prompt: "no", SourceID: "opencode:m1", CapturedAt: at}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("again: %v", err)
+	}
+	// Another person's prompt with the same id is theirs.
+	if _, err := s.Capture(as(person("bob")), Input{Prompt: "no", SourceID: "opencode:m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Capture(as(ann), Input{Prompt: "old", CapturedAt: time.Now().Add(-31 * 24 * time.Hour)}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("too old: %v", err)
+	}
+	if _, err := s.Capture(as(ann), Input{Prompt: "later", CapturedAt: time.Now().Add(time.Hour)}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("future: %v", err)
+	}
+}

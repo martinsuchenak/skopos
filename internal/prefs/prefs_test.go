@@ -383,3 +383,75 @@ func TestRecordToolAnswersOnlyADistilRun(t *testing.T) {
 		t.Fatalf("record: %+v %v", rec, err)
 	}
 }
+
+// A distil names corrections that repeat a confirmed preference, and which
+// of the period's captures were corrections: repeats count only after the
+// confirm and only for a preference confirmed for this work; the period's
+// numbers make the person's trend.
+func TestRepeatsAndTrend(t *testing.T) {
+	conn := testDB(t)
+	group(t, conn, "g1", "ws")
+	s, _ := newService(conn, fakeSettings{})
+	team := seed(t, s, conn, "workspace", "Keep handlers thin.")
+	elsewhere := seed(t, s, conn, "personal", "Use tabs.")
+	root := as(&auth.Principal{Root: true, Person: "ann"})
+	if _, err := s.Confirm(root, team, ConfirmInput{}, "api"); err != nil {
+		t.Fatal(err)
+	}
+	// bob's personal preference never applies to ann's work.
+	exec(t, conn, `UPDATE preferences SET person = 'bob' WHERE id = ?`, elsewhere)
+	if _, err := s.Confirm(as(&auth.Principal{Root: true, Person: "bob"}), elsewhere, ConfirmInput{}, "api"); err != nil {
+		t.Fatal(err)
+	}
+	// The period starts before the confirm: a capture in it from before the
+	// confirm is not a repeat.
+	var confirmedMS int64
+	if err := conn.QueryRow(`SELECT MAX(created_ms) FROM preference_updates WHERE preference_id = ?`, team).Scan(&confirmedMS); err != nil {
+		t.Fatal(err)
+	}
+	from := time.UnixMilli(confirmedMS).Add(time.Millisecond)
+	before := capture(t, conn, "ann", "ws", "before the confirm", from.Add(-time.Second))
+	exec(t, conn, `UPDATE captures SET session_id = 's1' WHERE id = ?`, before)
+	c1 := capture(t, conn, "ann", "ws", "no, thin handlers", from.Add(time.Second))
+	c2 := capture(t, conn, "ann", "ws", "add an endpoint", from.Add(2*time.Second))
+	c3 := capture(t, conn, "ann", "ws", "not like that", from.Add(3*time.Second))
+	exec(t, conn, `UPDATE captures SET session_id = 's2' WHERE id IN (?, ?)`, c1, c2)
+	exec(t, conn, `UPDATE captures SET session_id = 's3' WHERE id = ?`, c3)
+	run := distilFor(t, s, "ws", "ann", from.Add(-2*time.Second))
+	record(t, s, conn, run, Result{Summary: "s",
+		Repeats: []Repeat{
+			{PreferenceID: team, Evidence: []string{"capture:" + c1, "capture:" + c3, "capture:" + before, "capture:nope"}},
+			{PreferenceID: elsewhere, Evidence: []string{"capture:" + c1}},
+		},
+		Corrections: []string{"capture:" + c1, c3, "capture:" + c1, "capture:unknown"},
+	})
+	ps, err := s.read(context.Background(), `WHERE p.id = ?`, team)
+	if err != nil || ps[0].Repeats != 2 {
+		t.Fatalf("repeats: %+v %v", ps, err)
+	}
+	var notes string
+	_ = conn.QueryRow(`SELECT notes FROM distil_runs WHERE item_id = ?`, run.ItemID).Scan(&notes)
+	if !strings.Contains(notes, "2 repeats") || !strings.Contains(notes, "not a preference confirmed for this work") {
+		t.Fatalf("notes: %q", notes)
+	}
+	trend, err := s.Trend(as(person("ann", false, "ws")), "ws", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := trend[len(trend)-1]
+	if last.Captures != 4 || last.Sessions != 3 || last.Corrections != 2 || last.PerSession != 2.0/3 {
+		t.Fatalf("the period: %+v", last)
+	}
+	// An earlier distil that never answered is not a period.
+	for _, p := range trend {
+		if p.Corrections < 0 {
+			t.Fatalf("an unanswered distil: %+v", trend)
+		}
+	}
+	if _, err := s.Trend(as(person("bob", true, "ws")), "ws", "ann"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("another person's trend: %v", err)
+	}
+	if got, err := s.Trend(root, "ws", "ann"); err != nil || len(got) != len(trend) {
+		t.Fatalf("root reads anyone's: %v", err)
+	}
+}

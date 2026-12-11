@@ -39,6 +39,8 @@ const RootPerson = "root"
 var (
 	ErrInvalidInput = errors.New("invalid input")
 	ErrNotFound     = errors.New("capture not found")
+	// ErrDuplicate: a prompt with that source_id is recorded already.
+	ErrDuplicate = errors.New("duplicate")
 	// ErrNoPerson: the caller is not a person (a run, a worker, an
 	// internal caller) or its key names none.
 	ErrNoPerson  = errors.New("no person")
@@ -70,7 +72,18 @@ type Input struct {
 	Prompt      string `json:"prompt"`
 	// Context: the agent's message the prompt answered (its end is kept).
 	Context string `json:"context"`
+	// SourceID names the prompt in its agent's own session (a message id)
+	// when it is sent after the session (skopos capture transcript): sent
+	// again, it is not recorded twice. "" for the prompt hook.
+	SourceID string `json:"source_id,omitempty"`
+	// CapturedAt: when the prompt was typed, for one sent after the
+	// session; zero = now. Kept only within the last maxBackdate.
+	CapturedAt time.Time `json:"captured_at,omitzero"`
 }
+
+// maxBackdate bounds a capture's own time: a transcript sent later keeps
+// its prompts' times, but nothing older than a distil reads.
+const maxBackdate = 30 * 24 * time.Hour
 
 // Filter narrows a list. Person "" = the caller's own.
 type Filter struct {
@@ -121,11 +134,11 @@ func (s *Service) Capture(ctx context.Context, in Input) (*Capture, error) {
 	if prompt == "" {
 		return nil, fmt.Errorf("%w: prompt is empty", ErrInvalidInput)
 	}
-	fields := []*string{&in.WorkspaceID, &in.Branch, &in.SessionID, &in.Agent, &in.Host}
+	fields := []*string{&in.WorkspaceID, &in.Branch, &in.SessionID, &in.Agent, &in.Host, &in.SourceID}
 	for _, f := range fields {
 		*f = strings.TrimSpace(*f)
 		if len(*f) > maxField || strings.ContainsAny(*f, "\r\n") {
-			return nil, fmt.Errorf("%w: workspace, branch, session, agent and host are one line of at most %d bytes", ErrInvalidInput, maxField)
+			return nil, fmt.Errorf("%w: workspace, branch, session, agent, host and source are one line of at most %d bytes", ErrInvalidInput, maxField)
 		}
 	}
 	if in.WorkspaceID != "" && !p.CanAccess(in.WorkspaceID) {
@@ -146,11 +159,26 @@ func (s *Service) Capture(ctx context.Context, in Input) (*Capture, error) {
 		Context:    tail(Mask(strings.TrimSpace(in.Context)), MaxContext),
 		CapturedAt: s.now().UTC().Truncate(time.Millisecond),
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO captures (id, person, key_id, workspace_id, branch, session_id, agent, host, prompt, context, captured_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Person, c.KeyID, c.WorkspaceID, c.Branch, c.SessionID, c.Agent, c.Host, c.Prompt, c.Context, c.CapturedAt.UnixMilli()); err != nil {
+	now := c.CapturedAt
+	if !in.CapturedAt.IsZero() {
+		at := in.CapturedAt.UTC().Truncate(time.Millisecond)
+		if at.Before(now.Add(-maxBackdate)) || at.After(now.Add(5*time.Minute)) {
+			return nil, fmt.Errorf("%w: captured_at is more than 30 days back or in the future", ErrInvalidInput)
+		}
+		if at.Before(now) {
+			c.CapturedAt = at
+		}
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO captures (id, person, key_id, workspace_id, branch, session_id, agent, host, prompt, context, captured_ms, source_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`,
+		c.ID, c.Person, c.KeyID, c.WorkspaceID, c.Branch, c.SessionID, c.Agent, c.Host, c.Prompt, c.Context, c.CapturedAt.UnixMilli(), in.SourceID)
+	if err != nil {
 		return nil, fmt.Errorf("recording capture: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, fmt.Errorf("%w: this prompt was captured already", ErrDuplicate)
 	}
 	return &c, nil
 }

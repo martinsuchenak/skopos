@@ -162,6 +162,20 @@ or `SKOPOS_CAPTURE=1` in the agent's environment (`SKOPOS_CAPTURE=0` turns
 it off for one session). A prompt that starts with `#nocapture` is never
 sent.
 
+Which agents send them:
+
+- **Claude Code**: the prompt hook `skopos install` sets up.
+- **codex**: `skopos install --agent codex` writes `~/.codex/hooks/skopos-capture.sh`
+  and registers it under `[[hooks.UserPromptSubmit]]` in `~/.codex/config.toml`.
+  Codex asks you to trust a new hook once before it runs it.
+- **opencode**: no prompt hook; send a finished session from its export. Each
+  prompt keeps its own time, prompts older than 30 days are left out, and a
+  prompt sent twice is recorded once:
+
+  ```sh
+  opencode export <session> | skopos capture transcript -
+  ```
+
 A capture is recorded under a **person**: the key's, set by root with
 `skopos key create --person <name>` or `skopos key edit <id> --person
 <name>`; root's is `server.owner` (`root` when unset, a name no key may

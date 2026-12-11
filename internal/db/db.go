@@ -314,6 +314,19 @@ func RunMigrations(db *sql.DB) error {
 			return err
 		}
 	}
+	// captures.source_id: a prompt sent after its session is recorded once.
+	if err := ensureColumn(db, "captures", "source_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_captures_source ON captures(person, source_id) WHERE source_id <> ''`); err != nil {
+		return err
+	}
+	// distil_runs' measures (internal/prefs), for a table made before them.
+	for col, decl := range map[string]string{"captures": "INTEGER NOT NULL DEFAULT 0", "sessions": "INTEGER NOT NULL DEFAULT 0", "corrections": "INTEGER NOT NULL DEFAULT -1"} {
+		if err := ensureColumn(db, "distil_runs", col, decl); err != nil {
+			return err
+		}
+	}
 	// approvals.reason: why the approver chose the plan (optional).
 	if err := ensureColumn(db, "approvals", "reason", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err

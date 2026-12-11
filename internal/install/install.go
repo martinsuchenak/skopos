@@ -40,6 +40,9 @@ var hookPostTool string
 //go:embed assets/hooks/skopos-stop.sh
 var hookStop string
 
+//go:embed assets/hooks/skopos-capture.sh
+var hookCapture string
+
 // renderAgentBlock specializes the shared behavioral block for one agent:
 // the report_status agent_type everywhere, plus the exploration-skill
 // invocation line for agents that support slash-command skills.
@@ -81,6 +84,7 @@ var hookScripts = map[string]string{
 	"skopos-pre-tool.sh":  hookPreTool,
 	"skopos-post-tool.sh": hookPostTool,
 	"skopos-stop.sh":      hookStop,
+	"skopos-capture.sh":   hookCapture,
 }
 
 // Agents is the set of supported install targets.
@@ -297,6 +301,9 @@ func installAgent(name string, o Options) (Result, error) {
 		// Codex config is global only.
 		cfg := filepath.Join(homeOrErr(), ".codex", "config.toml")
 		if err := mergeCodexTOML(cfg, o, &r.Actions); err != nil {
+			return r, err
+		}
+		if err := installCodexCaptureHook(cfg, o, &r.Actions); err != nil {
 			return r, err
 		}
 		// Always-on behavioral instructions in the global ~/AGENTS.md.
@@ -600,6 +607,53 @@ func mergeCodexTOML(path string, o Options, actions *[]string) error {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	*actions = append(*actions, fmt.Sprintf("merged skopos MCP block into %s", path))
+	return nil
+}
+
+// installCodexCaptureHook writes the capture hook under ~/.codex/hooks and
+// registers it for codex's UserPromptSubmit in config.toml, once: an
+// entry naming the script is left as it is. Codex asks the person to trust
+// a new hook before it runs it. The hook sends nothing unless capture is on.
+func installCodexCaptureHook(cfg string, o Options, actions *[]string) error {
+	if !hooksWanted(o) {
+		return nil
+	}
+	script := filepath.Join(filepath.Dir(cfg), "hooks", "skopos-capture.sh")
+	if o.DryRun {
+		*actions = append(*actions, "would write "+script+" and register it as a codex UserPromptSubmit hook")
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		return fmt.Errorf("creating hooks dir: %w", err)
+	}
+	if err := os.WriteFile(script, []byte(hookCapture), 0o755); err != nil {
+		return fmt.Errorf("writing hook %s: %w", script, err)
+	}
+	if err := os.Chmod(script, 0o755); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(cfg)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("reading %s: %w", cfg, err)
+	}
+	content := string(raw)
+	if strings.Contains(content, script) {
+		*actions = append(*actions, "codex capture hook already registered in "+cfg)
+		return nil
+	}
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	content += fmt.Sprintf("\n# skopos: send the prompts you type when capture is on (skopos capture hook)\n[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = \"command\"\ncommand = %q\n", script)
+	if len(raw) > 0 {
+		if err := backup(cfg); err != nil {
+			return fmt.Errorf("backing up %s: %w", cfg, err)
+		}
+	}
+	if err := writeFilePrivate(cfg, []byte(content)); err != nil {
+		return fmt.Errorf("writing %s: %w", cfg, err)
+	}
+	*actions = append(*actions, fmt.Sprintf("registered the capture hook %s for codex in %s (codex asks you to trust it once)", script, cfg))
 	return nil
 }
 

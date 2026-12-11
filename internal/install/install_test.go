@@ -511,3 +511,29 @@ func TestInstallSRVURL(t *testing.T) {
 		t.Errorf("client config: %s", client)
 	}
 }
+
+// codex gets the capture hook: the script under ~/.codex/hooks and one
+// UserPromptSubmit entry in config.toml, not added twice.
+func TestInstallCodexCaptureHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	wd, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	for range 2 {
+		if _, err := Install(Options{Agent: "codex", URL: "http://localhost:8080/mcp", APIKey: "k"}); err != nil {
+			t.Fatalf("install: %v", err)
+		}
+	}
+	script := filepath.Join(home, ".codex", "hooks", "skopos-capture.sh")
+	if st, err := os.Stat(script); err != nil || st.Mode()&0o100 == 0 {
+		t.Fatalf("script: %v", err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if n := strings.Count(string(raw), "[[hooks.UserPromptSubmit]]"); n != 1 || !strings.Contains(string(raw), script) || !strings.Contains(string(raw), "[mcp_servers.skopos]") {
+		t.Fatalf("config.toml (%d entries):\n%s", n, raw)
+	}
+}

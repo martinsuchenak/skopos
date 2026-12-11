@@ -65,6 +65,9 @@ type Preference struct {
 	CreatedAt     time.Time `json:"created_at"`
 	State         string    `json:"state"`
 	Decision      *Update   `json:"decision,omitempty"`
+	// Repeats: corrections a distil run found captured after it was
+	// confirmed, of what it covers (preference_repeats).
+	Repeats int `json:"repeats"`
 }
 
 // Update is a decision on a preference. A confirm carries the scope and

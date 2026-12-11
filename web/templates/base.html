@@ -891,6 +891,7 @@
                                 <span class="text-xs text-zinc-400" x-text="p.person"></span>
                                 <span x-show="!activeWorkspace" class="text-xs text-zinc-500" x-text="compactWorkspace(p.workspace_id)"></span>
                                 <span x-show="p.conflicts_with" class="badge tone-warn">conflicts with another</span>
+                                <span x-show="p.state === 'confirmed' && p.repeats > 0" class="badge tone-warn" title="A distil found this correction made again after the preference was confirmed: it is not reaching the agent, or not followed" x-text="prefRepeatText(p)"></span>
                                 <time class="ml-auto text-xs text-zinc-500" :datetime="p.created_at" :title="timeFull(p.created_at)" x-text="timeWhen(p.created_at)"></time>
                             </div>
                             <p x-show="p.state !== 'candidate'" class="mt-2 whitespace-pre-wrap text-zinc-300" x-text="p.text"></p>
@@ -916,6 +917,26 @@
                         </li>
                     </template>
                 </ul>
+                <div x-show="prefs.trend.length > 0" class="mt-8">
+                    <h3 class="mb-1 text-sm font-medium text-zinc-200">Your corrections per session</h3>
+                    <p class="mb-2 text-xs text-zinc-500">One row per distil of your captures in this workspace. Corrections are prompts that told the agent it was wrong; falling is the point.</p>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-sm">
+                            <thead class="text-xs text-zinc-500"><tr><th class="py-1 pr-4 font-normal">Period</th><th class="py-1 pr-4 font-normal">Prompts</th><th class="py-1 pr-4 font-normal">Sessions</th><th class="py-1 pr-4 font-normal">Corrections</th><th class="py-1 font-normal">Per session</th></tr></thead>
+                            <tbody>
+                                <template x-for="r in prefs.trend" :key="r.from">
+                                    <tr class="border-t border-zinc-800">
+                                        <td class="py-1 pr-4" x-text="prefPeriodText(r)"></td>
+                                        <td class="py-1 pr-4" x-text="r.captures"></td>
+                                        <td class="py-1 pr-4" x-text="r.sessions"></td>
+                                        <td class="py-1 pr-4" x-text="r.corrections"></td>
+                                        <td class="py-1" x-text="r.per_session.toFixed(2)"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </section>
 
             <!-- Watcher: what the watcher proposed across a workspace's

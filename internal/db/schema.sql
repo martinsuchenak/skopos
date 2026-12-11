@@ -833,7 +833,10 @@ CREATE TABLE IF NOT EXISTS captures (
     host         TEXT NOT NULL DEFAULT '',
     prompt       TEXT NOT NULL,
     context      TEXT NOT NULL DEFAULT '',
-    captured_ms  INTEGER NOT NULL
+    captured_ms  INTEGER NOT NULL,
+    -- source_id: the prompt's id in its agent's session, for one sent after
+    -- the session ('' for the hook's); unique per person.
+    source_id    TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_captures_person ON captures(person, captured_ms);
@@ -963,9 +966,27 @@ CREATE TABLE IF NOT EXISTS distil_runs (
     to_ms        INTEGER NOT NULL,
     run_id       TEXT NOT NULL DEFAULT '',
     notes        TEXT NOT NULL DEFAULT '',
-    created_ms   INTEGER NOT NULL
+    created_ms   INTEGER NOT NULL,
+    -- What the period held, recorded with the run's answer: captures,
+    -- sessions they came from, and how many the run read as corrections
+    -- of the agent (-1 = no answer recorded yet).
+    captures     INTEGER NOT NULL DEFAULT 0,
+    sessions     INTEGER NOT NULL DEFAULT 0,
+    corrections  INTEGER NOT NULL DEFAULT -1
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_distil_runs ON distil_runs(workspace_id, person, from_ms);
+
+-- A correction captured after a preference covering it was confirmed: the
+-- preference is not reaching the agent, or is not followed. Recorded by a
+-- distil run that names it (repeats in its answer).
+CREATE TABLE IF NOT EXISTS preference_repeats (
+    preference_id TEXT NOT NULL REFERENCES preferences(id) ON DELETE CASCADE,
+    capture_id    TEXT NOT NULL,
+    run_id        TEXT NOT NULL,
+    captured_ms   INTEGER NOT NULL,
+    created_ms    INTEGER NOT NULL,
+    PRIMARY KEY (preference_id, capture_id)
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS watch_digests (
     workspace_id TEXT    PRIMARY KEY,

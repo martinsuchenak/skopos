@@ -57,3 +57,45 @@ func TestParseAge(t *testing.T) {
 		t.Error("parseAge(soon) passed")
 	}
 }
+
+// A codex transcript: the newest assistant message (response_item), event
+// lines passed over.
+func TestHookCaptureCodex(t *testing.T) {
+	dir := t.TempDir()
+	transcript := filepath.Join(dir, "rollout.jsonl")
+	lines := []string{
+		`{"type":"session_meta","payload":{"id":"s"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I used a global."}]}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"x"}}`,
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(map[string]string{"session_id": "s", "transcript_path": transcript, "cwd": dir, "prompt": "no globals"})
+	in, ok := hookCapture(b, "codex")
+	if !ok || in.Context != "I used a global." || in.Agent != "codex" {
+		t.Fatalf("capture = %+v, %v", in, ok)
+	}
+}
+
+// An opencode export: each typed prompt with its time, id and the agent's
+// text before it; parts opencode added itself and #nocapture left out.
+func TestOpencodeCaptures(t *testing.T) {
+	doc := `{"info":{"id":"ses_1","directory":""},"messages":[
+	 {"info":{"id":"m1","role":"user","time":{"created":1790000000000}},"parts":[{"type":"text","text":"add a flag"},{"type":"text","text":"file contents","synthetic":true}]},
+	 {"info":{"id":"m2","role":"assistant","time":{"created":1790000001000}},"parts":[{"type":"reasoning","text":"think"},{"type":"text","text":"Added --x."}]},
+	 {"info":{"id":"m3","role":"user","time":{"created":1790000002000}},"parts":[{"type":"text","text":"no, call it --dry-run"}]},
+	 {"info":{"id":"m4","role":"user","time":{"created":1790000003000}},"parts":[{"type":"text","text":"#nocapture secret"}]}]}`
+	ins, err := opencodeCaptures([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ins) != 2 || ins[0].Prompt != "add a flag" || ins[1].Context != "Added --x." || ins[1].SourceID != "opencode:m3" ||
+		ins[1].SessionID != "ses_1" || ins[1].Agent != "opencode" || ins[1].CapturedAt.UnixMilli() != 1790000002000 {
+		t.Fatalf("captures = %+v", ins)
+	}
+	if _, err := opencodeCaptures([]byte(`{"type":"assistant"}`)); err == nil {
+		t.Fatal("not an export was read")
+	}
+}

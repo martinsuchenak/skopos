@@ -641,6 +641,13 @@ nothing until a person confirms it.
 
   `GET /api/preferences/applying?workspace_id=` shows what applies to
   your own work there.
+- **Measures.** Each distil also says which of the period's prompts were
+  corrections of the agent, and which corrections repeat what a confirmed
+  preference already covers (only captures taken after the confirm count).
+  A confirmed preference shows "came back N× since confirmed" when that
+  happened: it is not reaching the agent, or not followed. The Preferences
+  view lists your corrections per session, one row per distil
+  (`GET /api/preferences/trend?workspace_id=`; root may add `person=`).
 - **API.** `GET /api/preferences?workspace_id=&person=&state=`, `POST
   /api/preferences/{id}/confirm` (`scope`, `text`, `note`), `…/dismiss`,
   `…/retire` (`note`), `POST /api/preferences/distil`.

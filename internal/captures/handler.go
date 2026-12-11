@@ -16,6 +16,8 @@ func NewHandler(s *Service) *Handler { return &Handler{service: s} }
 
 func respond(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrDuplicate):
+		rest.RespondError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrInvalidInput):
 		rest.RespondError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNoPerson), errors.Is(err, ErrForbidden):

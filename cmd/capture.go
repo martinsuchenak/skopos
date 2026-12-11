@@ -54,7 +54,7 @@ func captureCmd() *cli.Command {
 	return &cli.Command{
 		Name:     "capture",
 		Usage:    "Record your own words in hands-on agent sessions (the operator's brain: evidence for preferences you confirm later)",
-		Commands: []*cli.Command{captureHookCmd(), captureListCmd(), captureForgetCmd()},
+		Commands: []*cli.Command{captureHookCmd(), captureTranscriptCmd(), captureListCmd(), captureForgetCmd()},
 	}
 }
 
@@ -130,8 +130,8 @@ func hookCapture(raw []byte, agent string) (captures.Input, bool) {
 	return in, true
 }
 
-// lastAgentMessage reads the agent's newest text message from a Claude
-// Code session transcript (JSON lines), "" when there is none.
+// lastAgentMessage reads the agent's newest text message from a session
+// transcript (JSON lines) of Claude Code or codex, "" when there is none.
 func lastAgentMessage(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -152,8 +152,22 @@ func lastAgentMessage(path string) string {
 			Message struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
+			// codex: {"type":"response_item","payload":{"type":"message",
+			// "role":"assistant","content":[{"type":"output_text",…}]}}
+			Payload struct {
+				Type    string          `json:"type"`
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"payload"`
 		}
-		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Type != "assistant" {
+		if json.Unmarshal(sc.Bytes(), &e) != nil {
+			continue
+		}
+		switch {
+		case e.Type == "assistant":
+		case e.Type == "response_item" && e.Payload.Type == "message" && e.Payload.Role == "assistant":
+			e.Message.Content = e.Payload.Content
+		default:
 			continue
 		}
 		var parts []struct {
@@ -169,7 +183,7 @@ func lastAgentMessage(path string) string {
 		}
 		var b strings.Builder
 		for _, p := range parts {
-			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+			if (p.Type == "text" || p.Type == "output_text") && strings.TrimSpace(p.Text) != "" {
 				if b.Len() > 0 {
 					b.WriteString("\n")
 				}
@@ -181,6 +195,134 @@ func lastAgentMessage(path string) string {
 		}
 	}
 	return last
+}
+
+func captureTranscriptCmd() *cli.Command {
+	return &cli.Command{
+		Name:      "transcript",
+		Usage:     "Send the prompts of a finished session from its export (opencode export <session> | skopos capture transcript -); each prompt keeps its time and is sent once",
+		Arguments: []cli.Argument{&cli.StringArg{Name: "file", Usage: "The session export (JSON from `opencode export`); - reads standard input", Required: true}},
+		Flags: append(captureClientFlags(),
+			&cli.StringFlag{Name: "workspace", Usage: "The workspace (default: the one the session's folder belongs to)"},
+		),
+		Run: func(ctx context.Context, cmd *cli.Command) error {
+			var raw []byte
+			var err error
+			if name := cmd.GetStringArg("file"); name == "-" {
+				raw, err = io.ReadAll(io.LimitReader(os.Stdin, 64<<20))
+			} else {
+				raw, err = os.ReadFile(name)
+			}
+			if err != nil {
+				return err
+			}
+			ins, err := opencodeCaptures(raw)
+			if err != nil {
+				return err
+			}
+			if ws := cmd.GetString("workspace"); ws != "" {
+				for i := range ins {
+					ins[i].WorkspaceID = ws
+				}
+			}
+			server := strings.TrimRight(cmd.GetString("server-url"), "/")
+			sent, again, old := 0, 0, 0
+			reach := time.Now().Add(-30*24*time.Hour + time.Hour)
+			for _, in := range ins {
+				if !in.CapturedAt.IsZero() && in.CapturedAt.Before(reach) {
+					old++ // no distil reads that far back; the server refuses it
+					continue
+				}
+				err := apiDo(ctx, server, cmd.GetString("api-key"), "cli", "capture", http.MethodPost, "/api/captures", in, nil)
+				switch {
+				case err == nil:
+					sent++
+				case strings.Contains(err.Error(), "captured already"):
+					again++
+				default:
+					return fmt.Errorf("after %d sent: %w", sent, err)
+				}
+			}
+			fmt.Printf("%d prompts sent, %d sent before, %d older than 30 days left out\n", sent, again, old)
+			return nil
+		},
+	}
+}
+
+// opencodeCaptures reads an `opencode export` document: each prompt the
+// person typed (text parts, not ones opencode added itself), with the text
+// of the agent's message before it, its time and its message id.
+func opencodeCaptures(raw []byte) ([]captures.Input, error) {
+	var doc struct {
+		Info struct {
+			ID        string `json:"id"`
+			Directory string `json:"directory"`
+		} `json:"info"`
+		Messages []struct {
+			Info struct {
+				ID   string `json:"id"`
+				Role string `json:"role"`
+				Time struct {
+					Created int64 `json:"created"`
+				} `json:"time"`
+			} `json:"info"`
+			Parts []struct {
+				Type      string `json:"type"`
+				Text      string `json:"text"`
+				Synthetic bool   `json:"synthetic"`
+			} `json:"parts"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Info.ID == "" {
+		return nil, fmt.Errorf("not an opencode session export (opencode export <session>); Claude Code and codex send prompts through their hook")
+	}
+	var ws, branch string
+	if doc.Info.Directory != "" {
+		if w, err := workspace.Resolve(doc.Info.Directory); err == nil {
+			ws = w
+		}
+		if out, err := exec.Command("git", "-C", doc.Info.Directory, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+			branch = strings.TrimSpace(string(out))
+		}
+	}
+	host, _ := os.Hostname()
+	var out []captures.Input
+	last := ""
+	for _, m := range doc.Messages {
+		var b strings.Builder
+		for _, p := range m.Parts {
+			if p.Type == "text" && !p.Synthetic && strings.TrimSpace(p.Text) != "" {
+				if b.Len() > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(p.Text)
+			}
+		}
+		text := strings.TrimSpace(b.String())
+		switch m.Info.Role {
+		case "assistant":
+			if text != "" {
+				last = text
+			}
+		case "user":
+			if text == "" || strings.HasPrefix(strings.ToLower(text), noCaptureMark) {
+				continue
+			}
+			in := captures.Input{WorkspaceID: ws, Branch: branch, SessionID: doc.Info.ID, Agent: "opencode", Host: host,
+				Prompt: text, Context: last, SourceID: "opencode:" + m.Info.ID}
+			if m.Info.Time.Created > 0 {
+				in.CapturedAt = time.UnixMilli(m.Info.Time.Created).UTC()
+			}
+			if len(in.Prompt) > hookPromptMax {
+				in.Prompt = strings.ToValidUTF8(in.Prompt[:hookPromptMax], "")
+			}
+			if len(in.Context) > hookContextMax {
+				in.Context = strings.ToValidUTF8(in.Context[len(in.Context)-hookContextMax:], "")
+			}
+			out = append(out, in)
+		}
+	}
+	return out, nil
 }
 
 func captureListCmd() *cli.Command {

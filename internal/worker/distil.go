@@ -12,7 +12,7 @@ import (
 
 // distilSchema is a distil run's answer (internal/prefs Result). Lists of
 // objects with string fields only, like the watcher's.
-const distilSchema = `{"type":"object","properties":{"summary":{"type":"string"},"candidates":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"scope":{"type":"string"},"kind":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"same_as":{"type":"string"},"conflicts_with":{"type":"string"}}}}},"required":["summary"]}`
+const distilSchema = `{"type":"object","properties":{"summary":{"type":"string"},"candidates":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"scope":{"type":"string"},"kind":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"same_as":{"type":"string"},"conflicts_with":{"type":"string"}}}},"repeats":{"type":"array","items":{"type":"object","properties":{"preference_id":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}}}},"corrections":{"type":"array","items":{"type":"string"}}},"required":["summary"]}`
 
 // stageDistil: the agent reads one person's captured prompts and gate
 // decisions in the workspace (distil_record) and proposes candidate

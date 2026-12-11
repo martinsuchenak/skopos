@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/captures"
 	"github.com/martinsuchenak/skopos/internal/dbtime"
 	"github.com/martinsuchenak/skopos/internal/ids"
 	"github.com/martinsuchenak/skopos/internal/runs"
@@ -42,6 +43,7 @@ type Record struct {
 type CaptureView struct {
 	ID      string    `json:"id"`
 	At      time.Time `json:"at"`
+	Session string    `json:"session,omitempty"`
 	Branch  string    `json:"branch,omitempty"`
 	Agent   string    `json:"agent,omitempty"`
 	Prompt  string    `json:"prompt"`
@@ -113,7 +115,7 @@ func (s *Service) Record(ctx context.Context) (*Record, error) {
 
 func (s *Service) captures(ctx context.Context, q querier, d *distil) ([]CaptureView, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, captured_ms, branch, agent, prompt, context FROM captures
+		SELECT id, captured_ms, session_id, branch, agent, prompt, context FROM captures
 		WHERE person = ? AND workspace_id = ? AND captured_ms >= ? AND captured_ms < ?
 		ORDER BY captured_ms DESC LIMIT ?`, d.person, d.ws, d.from.UnixMilli(), d.to.UnixMilli(), maxCaptures)
 	if err != nil {
@@ -124,7 +126,7 @@ func (s *Service) captures(ctx context.Context, q querier, d *distil) ([]Capture
 	for rows.Next() {
 		var c CaptureView
 		var ms int64
-		if err := rows.Scan(&c.ID, &ms, &c.Branch, &c.Agent, &c.Prompt, &c.Context); err != nil {
+		if err := rows.Scan(&c.ID, &ms, &c.Session, &c.Branch, &c.Agent, &c.Prompt, &c.Context); err != nil {
 			return nil, err
 		}
 		c.At = time.UnixMilli(ms).UTC()
@@ -216,6 +218,17 @@ func cut(s string, max int) string {
 type Result struct {
 	Summary    string      `json:"summary"`
 	Candidates []Candidate `json:"candidates"`
+	// Repeats: captures that correct what a confirmed preference already
+	// covers.
+	Repeats []Repeat `json:"repeats"`
+	// Corrections: the period's captures that correct the agent (not a
+	// new instruction): the measure of how often a person steers.
+	Corrections []string `json:"corrections"`
+}
+
+type Repeat struct {
+	PreferenceID string   `json:"preference_id"`
+	Evidence     []string `json:"evidence"`
 }
 
 type Candidate struct {
@@ -253,8 +266,10 @@ func (s *Service) RecordWatch(ctx context.Context, tx *sql.Tx, run *runs.Run, ra
 		return err
 	}
 	known := map[string]bool{}
+	capAt := map[string]time.Time{}
 	for _, c := range caps {
 		known["capture:"+c.ID] = true
+		capAt[c.ID] = c.At
 	}
 	for _, dc := range decs {
 		known["decision:"+dc.ID] = true
@@ -313,10 +328,124 @@ func (s *Service) RecordWatch(ctx context.Context, tx *sql.Tx, run *runs.Run, ra
 		}
 		kept++
 	}
-	note := fmt.Sprintf("%d candidates recorded", kept)
+	repeats, rnotes, err := s.recordRepeats(ctx, tx, d, run, res.Repeats, capAt, groups, now)
+	if err != nil {
+		return err
+	}
+	notes = append(notes, rnotes...)
+	corrections := 0
+	seen := map[string]bool{}
+	for _, id := range res.Corrections {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "capture:")
+		if _, ok := capAt[id]; ok && !seen[id] {
+			seen[id] = true
+			corrections++
+		}
+	}
+	var total, sessions int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*), COUNT(DISTINCT CASE WHEN session_id <> '' THEN session_id ELSE id END) FROM captures
+		WHERE person = ? AND workspace_id = ? AND captured_ms >= ? AND captured_ms < ?`,
+		d.person, d.ws, d.from.UnixMilli(), d.to.UnixMilli()).Scan(&total, &sessions); err != nil {
+		return err
+	}
+	note := fmt.Sprintf("%d candidates recorded, %d repeats of confirmed preferences", kept, repeats)
 	if len(notes) > 0 {
 		note += "; " + strings.Join(notes, "; ")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE distil_runs SET notes = ? WHERE item_id = ?`, cut(note, 2000), d.item)
+	_, err = tx.ExecContext(ctx, `UPDATE distil_runs SET notes = ?, captures = ?, sessions = ?, corrections = ? WHERE item_id = ?`,
+		cut(note, 2000), total, sessions, corrections, d.item)
 	return err
+}
+
+// recordRepeats keeps a repeat only for a preference confirmed for this
+// person's work here (theirs, the workspace's or a group's holding it), and
+// only for its own captures from the period taken after the confirm.
+func (s *Service) recordRepeats(ctx context.Context, tx *sql.Tx, d *distil, run *runs.Run, reps []Repeat, capAt map[string]time.Time, groups map[string]bool, now time.Time) (int, []string, error) {
+	var notes []string
+	kept := 0
+	for i, r := range reps {
+		id := strings.TrimSpace(r.PreferenceID)
+		var person, scope string
+		var confirmedMS sql.NullInt64
+		err := tx.QueryRowContext(ctx, `
+			SELECT p.person, u.scope, u.created_ms FROM preferences p
+			JOIN preference_updates u ON u.id = (SELECT id FROM preference_updates WHERE preference_id = p.id ORDER BY created_ms DESC, rowid DESC LIMIT 1)
+			WHERE p.id = ? AND u.kind = 'confirmed'`, id).Scan(&person, &scope, &confirmedMS)
+		applies := err == nil && ((scope == ScopePersonal && person == d.person) || scope == "workspace:"+d.ws || groups[scope])
+		if !applies {
+			notes = append(notes, fmt.Sprintf("repeat %d: not a preference confirmed for this work", i+1))
+			continue
+		}
+		for _, e := range r.Evidence {
+			cid := strings.TrimPrefix(strings.TrimSpace(e), "capture:")
+			at, ok := capAt[cid]
+			if !ok || at.UnixMilli() <= confirmedMS.Int64 {
+				continue
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO preference_repeats (preference_id, capture_id, run_id, captured_ms, created_ms) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT DO NOTHING`, id, cid, run.ID, at.UnixMilli(), now.UnixMilli())
+			if err != nil {
+				return 0, nil, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				kept++
+			}
+		}
+	}
+	return kept, notes, nil
+}
+
+// Period is one distil's measure of a person's corrections in a workspace.
+type Period struct {
+	From        time.Time `json:"from"`
+	To          time.Time `json:"to"`
+	Captures    int       `json:"captures"`
+	Sessions    int       `json:"sessions"`
+	Corrections int       `json:"corrections"`
+	// PerSession: corrections per session; falling is the point.
+	PerSession float64 `json:"per_session"`
+}
+
+// Trend is a person's corrections per session in a workspace, one period
+// per finished distil, oldest first: their own, or anyone's for root.
+func (s *Service) Trend(ctx context.Context, ws, person string) ([]Period, error) {
+	p := auth.PrincipalFromContext(ctx)
+	if err := notAgent(p); err != nil {
+		return nil, err
+	}
+	own, err := captures.PersonOf(p)
+	if err != nil {
+		return nil, err
+	}
+	if person = strings.TrimSpace(person); person == "" {
+		person = own
+	}
+	if person != own && (p == nil || !p.Root) {
+		return nil, fmt.Errorf("%w: a person's corrections are theirs to see", ErrForbidden)
+	}
+	if err := auth.RequireWorkspace(ctx, ws); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT from_ms, to_ms, captures, sessions, corrections FROM distil_runs
+		WHERE workspace_id = ? AND person = ? AND corrections >= 0 ORDER BY from_ms LIMIT ?`, ws, person, maxList)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Period{}
+	for rows.Next() {
+		var pr Period
+		var from, to int64
+		if err := rows.Scan(&from, &to, &pr.Captures, &pr.Sessions, &pr.Corrections); err != nil {
+			return nil, err
+		}
+		pr.From, pr.To = time.UnixMilli(from).UTC(), time.UnixMilli(to).UTC()
+		if pr.Sessions > 0 {
+			pr.PerSession = float64(pr.Corrections) / float64(pr.Sessions)
+		}
+		out = append(out, pr)
+	}
+	return out, rows.Err()
 }

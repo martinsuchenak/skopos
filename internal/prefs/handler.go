@@ -87,6 +87,18 @@ func (h *Handler) Applying(w http.ResponseWriter, r *http.Request) {
 	rest.RespondJSON(w, http.StatusOK, map[string]any{"person": person, "preferences": ps})
 }
 
+// Trend handles GET /api/preferences/trend?workspace_id=&person=: a
+// person's corrections per session over their distils.
+func (h *Handler) Trend(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	ps, err := h.service.Trend(r.Context(), q.Get("workspace_id"), q.Get("person"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"periods": ps})
+}
+
 // Confirm handles POST /api/preferences/{id}/confirm.
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	var in ConfirmInput

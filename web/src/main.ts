@@ -202,8 +202,10 @@ type InboxForm = { id: string; title: string; tags: string; workspace: string; a
 const UI_AUTHOR = 'ui';
 type View = 'sessions' | 'blackboard' | 'plans' | 'inbox' | 'index' | 'keys' | 'workspaces' | 'workers' | 'webhooks' | 'watcher' | 'prefs';
 // A preference distilled from a person's captures (GET /api/preferences).
-type Pref = { id: string; person: string; workspace_id: string; scope: string; kind: string; text: string; evidence: string[]; same_as: string; conflicts_with: string; created_at: string; state: string; decision?: { kind: string; actor: string; note: string; created_at: string } };
+type Pref = { id: string; person: string; workspace_id: string; scope: string; kind: string; text: string; evidence: string[]; same_as: string; conflicts_with: string; created_at: string; state: string; repeats: number; decision?: { kind: string; actor: string; note: string; created_at: string } };
 type PrefGroup = { id: string; name: string };
+// One distil's measure of the caller's corrections (GET /api/preferences/trend).
+type PrefPeriod = { from: string; to: string; captures: number; sessions: number; corrections: number; per_session: number };
 // Webhook subscriptions (internal/integrations; /api/webhooks).
 type Webhook = { id: string; name: string; url: string; workspaces: string[]; groups: string[]; types: string[]; enabled: boolean; disabled_reason?: string; failing_since?: string; created_by: string; created_at: string; updated_at: string };
 type WebhookAttempt = { at: string; code?: number; error?: string; duration_ms: number };
@@ -385,7 +387,7 @@ const appState = () => ({
   watchNotes: {} as Record<string, string>,
   watchBusy: false,
   // The Preferences view: candidates to confirm, and what applies.
-  prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, edits: {} as Record<string, { text: string; scope: string; note: string }> },
+  prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, trend: [] as PrefPeriod[], edits: {} as Record<string, { text: string; scope: string; note: string }> },
   // What each finished run says it did, by run id (GET /api/runs/{id}'s
   // observed.work: read once per run state, never with the run list).
   previewWork: {} as Record<string, WorkEntry[]>,
@@ -1711,8 +1713,12 @@ const appState = () => ({
       const q = new URLSearchParams();
       if (ws) q.set('workspace_id', ws);
       if (this.prefs.state) q.set('state', this.prefs.state);
-      const res = await this.authFetch('/api/preferences?' + q.toString());
+      const [res, tres] = await Promise.all([
+        this.authFetch('/api/preferences?' + q.toString()),
+        ws ? this.authFetch('/api/preferences/trend?workspace_id=' + encodeURIComponent(ws)) : Promise.resolve(null),
+      ]);
       if (ws !== this.activeWorkspace) return;
+      this.prefs.trend = tres && tres.ok ? (((await tres.json()) as { periods: PrefPeriod[] }).periods ?? []) : [];
       if (!res.ok) { this.prefs.list = []; return; }
       const out = (await res.json()) as { preferences: Pref[]; groups: Record<string, PrefGroup[]> };
       this.prefs.list = out.preferences ?? [];
@@ -1737,6 +1743,13 @@ const appState = () => ({
     if (p.scope.startsWith('workspace:')) return 'workspace';
     const g = (this.prefs.groups[p.workspace_id] || []).find((x: PrefGroup) => 'group:' + x.id === p.scope);
     return 'group ' + (g ? g.name : p.scope.slice(6, 14));
+  },
+  prefPeriodText(r: PrefPeriod): string {
+    const d = (s: string) => new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    return d(r.from) + ' – ' + d(r.to);
+  },
+  prefRepeatText(p: Pref): string {
+    return 'came back ' + p.repeats + '× since confirmed';
   },
   prefDecisionText(p: Pref): string {
     if (!p.decision) return '';

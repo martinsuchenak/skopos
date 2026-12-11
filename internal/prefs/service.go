@@ -114,7 +114,8 @@ func normKind(k string) string {
 }
 
 const columns = `p.id, p.person, p.workspace_id, p.run_id, p.scope, p.kind, p.text, p.evidence, p.same_as, p.conflicts_with, p.created_ms,
-	u.kind, u.scope, u.text, u.actor, u.via, u.note, u.created_ms`
+	u.kind, u.scope, u.text, u.actor, u.via, u.note, u.created_ms,
+	(SELECT COUNT(*) FROM preference_repeats r WHERE r.preference_id = p.id)`
 
 const from = `FROM preferences p
 	LEFT JOIN preference_updates u ON u.id = (
@@ -134,7 +135,7 @@ func (s *Service) read(ctx context.Context, where string, args ...any) ([]Prefer
 		var uKind, uScope, uText, uActor, uVia, uNote sql.NullString
 		var uMS sql.NullInt64
 		if err := rows.Scan(&p.ID, &p.Person, &p.WorkspaceID, &p.RunID, &p.Scope, &p.Kind, &p.Text, &ev, &p.SameAs, &p.ConflictsWith, &ms,
-			&uKind, &uScope, &uText, &uActor, &uVia, &uNote, &uMS); err != nil {
+			&uKind, &uScope, &uText, &uActor, &uVia, &uNote, &uMS, &p.Repeats); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(ev), &p.Evidence)
