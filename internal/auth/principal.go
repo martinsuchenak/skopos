@@ -116,6 +116,21 @@ func (p *Principal) CanAccess(ws string) bool {
 // (key/workspace management, codeindex refresh).
 func (p *Principal) IsRoot() bool { return p == nil || p.Root }
 
+// SeesPersonal reports whether the principal may read what belongs to one
+// person alone (a distil of their captures: its hidden item, its run and
+// the run's log): that person, root or an internal caller. Never a run's
+// token, and not a worker key as such: the runs service lets in the key
+// that claimed the run, and the worker reads nothing else of it.
+func (p *Principal) SeesPersonal(person string) bool {
+	if p == nil || p.Root {
+		return true
+	}
+	if p.Run != nil {
+		return false
+	}
+	return p.Person != "" && p.Person == person
+}
+
 // WorkspaceList returns the explicit workspace scope (nil when root or "*").
 func (p *Principal) WorkspaceList() []string {
 	if p == nil || p.Root || p.AllWorkspaces {

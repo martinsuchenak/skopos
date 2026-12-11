@@ -226,7 +226,7 @@ func TestClaimSendsTheFeature(t *testing.T) {
 	// Every feature this release has: the run's MCP servers, its focus
 	// brief and its preferences from the claim answer.
 	features, _ := body["features"].([]any)
-	if len(features) != 3 || features[0] != FeatureRunMCP || features[1] != FeatureRunBrief || features[2] != FeatureRunPreferences {
+	if len(features) != 4 || features[0] != FeatureRunMCP || features[1] != FeatureRunBrief || features[2] != FeatureRunPreferences || features[3] != FeatureRunAdvisory {
 		t.Fatalf("features: %v", body["features"])
 	}
 }

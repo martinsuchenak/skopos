@@ -23,6 +23,9 @@ func (s *noopInboxStore) ListItems(context.Context, string, string, string, stri
 func (s *noopInboxStore) ItemsByPriority(context.Context, string, int) ([]inbox.Item, error) {
 	return nil, nil
 }
+func (s *noopInboxStore) ItemOwner(_ context.Context, _ string) (string, string, error) {
+	return "", "", inbox.ErrNotFound
+}
 func (s *noopInboxStore) ItemWorkspace(_ context.Context, _ string) (string, error) {
 	return "", inbox.ErrNotFound
 }

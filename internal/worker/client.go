@@ -168,7 +168,7 @@ func (c *Client) Claim(ctx context.Context, workerID string, runners, workspaces
 	// What this release can take from a claim answer (the run's MCP
 	// servers): a server gives a worker that does not say so none of the
 	// runs that need it.
-	req["features"] = []string{FeatureRunMCP, FeatureRunBrief, FeatureRunPreferences}
+	req["features"] = []string{FeatureRunMCP, FeatureRunBrief, FeatureRunPreferences, FeatureRunAdvisory}
 	c.mu.Lock()
 	req["server_commands"] = c.serverCommands
 	if c.heldFleet != "" {
@@ -892,6 +892,11 @@ const FeatureRunMCP = "run_mcp"
 // FeatureRunBrief: this worker takes a run's focus brief from the claim
 // answer when the server holds one.
 const FeatureRunBrief = "run_brief"
+
+// FeatureRunAdvisory: this release runs the watch and distil stages (an
+// older one would cancel them as inadmissible, so the server holds them
+// back from it).
+const FeatureRunAdvisory = "run_advisory"
 
 // FeatureRunPreferences: this release puts a run's preferences in its
 // agent's prompt.

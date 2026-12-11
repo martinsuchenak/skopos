@@ -560,6 +560,16 @@ func (s *Storage) SetPreferencesRev(ctx context.Context, id string, attempt int,
 	return err
 }
 
+// ItemPerson is the person an item is for ("" when none or no item).
+func (s *Storage) ItemPerson(ctx context.Context, itemID string) (string, error) {
+	var person string
+	err := s.db.QueryRowContext(ctx, `SELECT person FROM inbox_items WHERE id = ?`, itemID).Scan(&person)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return person, err
+}
+
 func (s *Storage) Get(ctx context.Context, id string) (*Run, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id)
 	return scanRun(row)
@@ -746,7 +756,7 @@ func (s *Storage) Claim(ctx context.Context, in ClaimInput, prefs func(workspace
 			// outside its own scope, nor may a worker whose release cannot
 			// take what the workspace needs. Such a run is left alone: it
 			// ages into a takeover like any run whose owner is gone.
-			if in.mayTake != nil && !in.mayTake(r.WorkspaceID) {
+			if (in.mayTake != nil && !in.mayTake(r.WorkspaceID)) || !in.takesStage(r.Stage) {
 				continue
 			}
 			// Its item needs a label this worker has not got (the label
@@ -797,7 +807,7 @@ func (s *Storage) Claim(ctx context.Context, in ClaimInput, prefs func(workspace
 			wsSet[w] = in.Unhealthy[w] == ""
 		}
 		for _, r := range queued {
-			if !wsSet[r.WorkspaceID] || retryWaiting(r, in.WorkerID, now) || !labels.Covers(has, boundNeeds(r, prefs(r.WorkspaceID))) {
+			if !wsSet[r.WorkspaceID] || !in.takesStage(r.Stage) || retryWaiting(r, in.WorkerID, now) || !labels.Covers(has, boundNeeds(r, prefs(r.WorkspaceID))) {
 				continue
 			}
 			if r.PreferWorker != "" && r.PreferWorker != in.WorkerID && now.Before(r.PreferUntil) {
@@ -841,7 +851,7 @@ func (s *Storage) Claim(ctx context.Context, in ClaimInput, prefs func(workspace
 			wsSet[w] = in.Unhealthy[w] == ""
 		}
 		for _, r := range takeover {
-			if !wsSet[r.WorkspaceID] || !labels.Covers(has, boundNeeds(r, prefs(r.WorkspaceID))) {
+			if !wsSet[r.WorkspaceID] || !in.takesStage(r.Stage) || !labels.Covers(has, boundNeeds(r, prefs(r.WorkspaceID))) {
 				continue
 			}
 			if d := decide(r, prefs(r.WorkspaceID), offer); d.ok {

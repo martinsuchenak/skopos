@@ -90,6 +90,11 @@ func (s *Service) RunNow(ctx context.Context, itemID, runner, via string) (*runs
 	if !closed(item.Status) {
 		return nil, fmt.Errorf("%w: the watcher reads closed items; this one is %s", ErrInvalidInput, item.Status)
 	}
+	// A hidden item (a week's watch, a person's distil) is not work to
+	// watch, and a distil's record is its person's alone.
+	if item.Kind != "" {
+		return nil, fmt.Errorf("%w: the watcher reads work items; this one is a %s item", ErrInvalidInput, item.Kind)
+	}
 	runner = strings.TrimSpace(runner)
 	if runner == "" {
 		if _, runner, err = s.settings.Watch(ctx, item.WorkspaceID); err != nil {

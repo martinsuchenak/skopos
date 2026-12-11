@@ -146,6 +146,33 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, fn func(ctx con
 	rest.RespondJSON(w, http.StatusOK, p)
 }
 
+// Weekly handles GET|PUT /api/preferences/weekly: whether the caller's
+// captures in a workspace are distilled weekly ({"workspace_id", "on"}).
+func (h *Handler) Weekly(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+		On          bool   `json:"on"`
+	}
+	if r.Method == http.MethodGet {
+		req.WorkspaceID = r.URL.Query().Get("workspace_id")
+	} else {
+		if err := rest.DecodeJSONStrict(w, r, &req); err != nil {
+			rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := h.service.SetWeekly(r.Context(), req.WorkspaceID, req.On, rest.Via(r)); err != nil {
+			respond(w, err)
+			return
+		}
+	}
+	on, err := h.service.Weekly(r.Context(), req.WorkspaceID)
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"workspace_id": req.WorkspaceID, "on": on})
+}
+
 // Distil handles POST /api/preferences/distil: the caller's own captures
 // in a workspace, distilled now.
 func (h *Handler) Distil(w http.ResponseWriter, r *http.Request) {

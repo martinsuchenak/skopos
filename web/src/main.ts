@@ -387,7 +387,7 @@ const appState = () => ({
   watchNotes: {} as Record<string, string>,
   watchBusy: false,
   // The Preferences view: candidates to confirm, and what applies.
-  prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, trend: [] as PrefPeriod[], edits: {} as Record<string, { text: string; scope: string; note: string }> },
+  prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, trend: [] as PrefPeriod[], weekly: false, edits: {} as Record<string, { text: string; scope: string; note: string }> },
   // What each finished run says it did, by run id (GET /api/runs/{id}'s
   // observed.work: read once per run state, never with the run list).
   previewWork: {} as Record<string, WorkEntry[]>,
@@ -1713,11 +1713,14 @@ const appState = () => ({
       const q = new URLSearchParams();
       if (ws) q.set('workspace_id', ws);
       if (this.prefs.state) q.set('state', this.prefs.state);
-      const [res, tres] = await Promise.all([
+      const wq = ws ? '?workspace_id=' + encodeURIComponent(ws) : '';
+      const [res, tres, wres] = await Promise.all([
         this.authFetch('/api/preferences?' + q.toString()),
-        ws ? this.authFetch('/api/preferences/trend?workspace_id=' + encodeURIComponent(ws)) : Promise.resolve(null),
+        ws ? this.authFetch('/api/preferences/trend' + wq) : Promise.resolve(null),
+        ws ? this.authFetch('/api/preferences/weekly' + wq) : Promise.resolve(null),
       ]);
       if (ws !== this.activeWorkspace) return;
+      this.prefs.weekly = wres && wres.ok ? !!((await wres.json()) as { on: boolean }).on : false;
       this.prefs.trend = tres && tres.ok ? (((await tres.json()) as { periods: PrefPeriod[] }).periods ?? []) : [];
       if (!res.ok) { this.prefs.list = []; return; }
       const out = (await res.json()) as { preferences: Pref[]; groups: Record<string, PrefGroup[]> };
@@ -1745,7 +1748,8 @@ const appState = () => ({
     return 'group ' + (g ? g.name : p.scope.slice(6, 14));
   },
   prefPeriodText(r: PrefPeriod): string {
-    const d = (s: string) => new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    // Distil periods are UTC days: shown as such, not in local time.
+    const d = (s: string) => new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' });
     return d(r.from) + ' – ' + d(r.to);
   },
   prefRepeatText(p: Pref): string {
@@ -1772,6 +1776,26 @@ const appState = () => ({
     } finally { this.prefs.busy = false; }
   },
   // The caller's own captures in the picked workspace, distilled now.
+  // The weekly distil of the caller's own captures here: theirs to ask for.
+  async setDistilWeekly(box: HTMLInputElement) {
+    const ws = this.activeWorkspace;
+    // prefs.weekly still holds the state before the click: a refused or
+    // failed save puts the box back by hand (setting it would change nothing,
+    // so nothing would redraw).
+    const before = this.prefs.weekly;
+    if (!ws || this.prefs.busy) { box.checked = before; return; }
+    this.prefs.busy = true;
+    let ok = false;
+    try {
+      const res = await this.authFetch('/api/preferences/weekly', { method: 'PUT', body: JSON.stringify({ workspace_id: ws, on: box.checked }) });
+      if (!await this.handleBad(res, 'Weekly distil not changed')) return;
+      this.prefs.weekly = !!((await res.json()) as { on: boolean }).on;
+      ok = true;
+    } finally {
+      this.prefs.busy = false;
+      box.checked = ok ? this.prefs.weekly : before;
+    }
+  },
   async distilNow() {
     const ws = this.activeWorkspace;
     if (!ws || this.prefs.busy) return;

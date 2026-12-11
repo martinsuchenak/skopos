@@ -323,6 +323,12 @@ func (w *Worker) Loop(ctx context.Context) error {
 		// N5: the run's stage must match the item's phase. A queued-then-
 		// rejected item, a bypassed authorization, a stale resume — the
 		// claim-time move is best-effort, so the worker verifies.
+		// A distil's item is hidden and done from the start, and only its
+		// person reads it: there is nothing to check.
+		if run.Stage == "distil" {
+			w.execute(ctx, run)
+			continue
+		}
 		if it, ierr := w.client.GetItem(ctx, run.ItemID); ierr == nil && !PhaseAdmissible(it.Status, run.Stage) {
 			w.log.Warn("abandoning run: item not in its phase", "run", run.ID, "stage", run.Stage, "item_status", it.Status)
 			_ = w.client.CancelRun(ctx, run.ID, w.cfg.ID, fmt.Sprintf("item is %s, not admissible for a %s run", it.Status, run.Stage))

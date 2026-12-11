@@ -33,7 +33,12 @@ func TestIntegrationPreferences(t *testing.T) {
 	}
 	mustDo(t, root.req("POST", "/api/preferences/distil", `{"workspace_id":"`+ws+`"}`), 400) // root's own captures: none
 	started := mustJSON(t, alex.req("POST", "/api/preferences/distil", `{"workspace_id":"`+ws+`"}`), 201).(map[string]any)
-	run := claim(t, worker, `{"worker_id":"w1","runners":["claude"],"workspaces":["`+ws+`"],"features":["run_brief","run_preferences"]}`)
+	// A worker whose release does not run the stage is never handed it
+	// (it would cancel the run as one it does not know).
+	if old := worker.req("POST", "/api/runs/claim", `{"worker_id":"w0","runners":["claude"],"workspaces":["`+ws+`"],"features":["run_brief","run_preferences"]}`); old.code != 204 {
+		t.Fatalf("an older worker's claim: %d %s", old.code, old.body)
+	}
+	run := claim(t, worker, `{"worker_id":"w1","runners":["claude"],"workspaces":["`+ws+`"],"features":["run_brief","run_preferences","run_advisory"]}`)
 	if run["id"] != started["run_id"] || run["stage"] != "distil" || run["preferences"] != nil {
 		t.Fatalf("the distil run: %v", run)
 	}
@@ -46,6 +51,26 @@ func TestIntegrationPreferences(t *testing.T) {
 		`{"text":"Write the failing test first.","scope":"personal","kind":"process","evidence":["capture:cap3"]},` +
 		`{"text":"Invented.","scope":"personal","evidence":["capture:nope"]}]}`
 	mustDo(t, worker.reqH("POST", "/api/runs/"+run["id"].(string)+"/report", `{"worker_id":"w1","status":"succeeded","summary":"handlers","watch":`+result+`}`, leases[run["id"].(string)]), 200)
+
+	// The distil is about alex's captures: its run, the run's log and its
+	// hidden item are alex's (and root's) alone, not the workspace's
+	// approver's, nor another worker key's.
+	runID, itemID := run["id"].(string), run["item_id"].(string)
+	other := workerClient{base: baseURL, key: mint(t, root, `{"name":"worker-2","workspaces":["`+ws+`"],"worker":true}`)}
+	for _, path := range []string{"/api/runs/" + runID, "/api/runs/" + runID + "/log", "/api/inbox/" + itemID, "/api/inbox/" + itemID + "/report"} {
+		mustDo(t, sam.req("GET", path, ""), 404)
+		mustDo(t, other.req("GET", path, ""), 404)
+	}
+	mustDo(t, alex.req("GET", "/api/runs/"+runID, ""), 200)
+	if listed := sam.req("GET", "/api/runs?item_id="+itemID, ""); listed.code != 200 || strings.Contains(listed.body, runID) {
+		t.Fatalf("sam's run list: %d %s", listed.code, listed.body)
+	}
+	if all := sam.req("GET", "/api/runs", ""); all.code != 200 || strings.Contains(all.body, runID) {
+		t.Fatalf("sam's runs: %d %s", all.code, all.body)
+	}
+	mustDo(t, alex.req("GET", "/api/runs/"+runID, ""), 200)
+	mustDo(t, alex.req("GET", "/api/inbox/"+itemID, ""), 200)
+	mustDo(t, root.req("GET", "/api/runs/"+runID, ""), 200)
 
 	mine := mustJSON(t, alex.req("GET", "/api/preferences?state=candidate", ""), 200).(map[string]any)["preferences"].([]any)
 	if len(mine) != 2 {

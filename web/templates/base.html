@@ -876,7 +876,11 @@
                         <option value="retired">Retired</option>
                         <option value="">All</option>
                     </select>
-                    <button type="button" x-show="activeWorkspace" @click="distilNow()" :disabled="prefs.busy" class="btn btn-sm ml-auto" title="An agent reads your captured prompts and decisions in this workspace since your last distil and proposes preferences">Distil my captures now</button>
+                    <label x-show="activeWorkspace" class="ml-auto flex items-center gap-2 text-xs text-zinc-400" title="Each Monday an agent reads your captured prompts in this workspace and proposes preferences, when the workspace's watcher mode includes distil. Only you and root see the run.">
+                        <input type="checkbox" :checked="prefs.weekly" :disabled="prefs.busy" @change="setDistilWeekly($event.target)">
+                        Distil my captures weekly
+                    </label>
+                    <button type="button" x-show="activeWorkspace" @click="distilNow()" :disabled="prefs.busy" class="btn btn-sm" title="An agent reads your captured prompts and decisions in this workspace since your last distil and proposes preferences">Distil my captures now</button>
                 </div>
                 <p class="mb-4 text-xs text-zinc-500">A candidate is what a distil run read in someone's corrections to agents. Confirmed, it goes into the prompts of agents working for that person, in the workspace, or in the group, as you choose.</p>
                 <p x-show="prefs.loading && prefs.list.length === 0" class="empty-state" role="status">Loading…</p>

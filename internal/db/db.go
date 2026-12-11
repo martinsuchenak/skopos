@@ -286,11 +286,11 @@ func RunMigrations(db *sql.DB) error {
 	if err := ensureColumn(db, "pipeline_defaults", "needs_stages", "TEXT"); err != nil {
 		return err
 	}
-	// Default second-opinion runner per workspace/group (NULL = none).
 	// watch: the watcher's settings as JSON (mode, runner, budget_usd).
 	if err := ensureColumn(db, "pipeline_defaults", "watch", "TEXT"); err != nil {
 		return err
 	}
+	// Default second-opinion runner per workspace/group (NULL = none).
 	if err := ensureColumn(db, "pipeline_defaults", "second_opinion_runner", "TEXT"); err != nil {
 		return err
 	}

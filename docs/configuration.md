@@ -604,18 +604,30 @@ nothing until a person confirms it.
 - **When it runs.**
   - **Weekly:** with `distil` in the watcher's mode (the "Distil
     preferences weekly" box in Settings → Options, or `--watch
-    close,distil`), on Mondays from 07:00 UTC, per person and workspace
-    with at least five captures since their last distil there. It reads
-    from the end of that person's last distil, at most 30 days back. It
-    shares the watcher's runner, its daily budget and its one-at-a-time
-    rule.
+    close,distil`), on Mondays from 07:00 UTC, for each person who asked
+    for it in that workspace (**Distil my captures weekly** in the
+    Preferences view, `PUT /api/preferences/weekly` with `workspace_id`
+    and `on`) and has at least five captures since their last distil
+    there. The mode lets the workspace's distils run at all; only the
+    person decides that their own captures are distilled. It reads from
+    the end of that person's last distil that succeeded or is still
+    running, at most 30 days back: a distil that failed or was cancelled
+    settles nothing, and the next one reads its captures again. It shares the watcher's runner, its daily budget
+    and its one-at-a-time rule.
   - **By hand:** **Distil my captures now** in the Preferences view, or
     `POST /api/preferences/distil` with `workspace_id`, distils the
     caller's own captures there. The mode and the budget do not apply.
+    One distil of a person's captures runs at a time in a workspace: while
+    one is in flight, the request is refused (409).
 
   A distil is carried by a hidden item, like the weekly watch, and runs
   with the `review` profile in an empty folder. It reads through its own
-  MCP tool, `distil_record`, which answers only a distil run.
+  MCP tool, `distil_record`, which answers only a distil run. The run, its
+  summary, its log and its item are its person's: other keys of the
+  workspace get not found for them (root and the worker that runs it
+  read them), and the watcher does not watch them. Only a worker that
+  says it runs the watch and distil stages (claim feature `run_advisory`)
+  is handed one.
 - **Who decides.** In the dashboard's **Preferences** view (state filter,
   edit the text, pick the scope, Confirm, Dismiss, Retire), or through the
   API:
@@ -624,15 +636,19 @@ nothing until a person confirms it.
   - one for the workspace, by an approver of the workspace;
   - one for a group, by an approver of every workspace in the group.
 
-  Its person may dismiss or retire one of any scope. Decisions are audited
-  (`preference.confirm`, `preference.dismiss`, `preference.retire`), as is
-  a distil (`preference.distil`).
+  Its person may dismiss a candidate of any scope, and retire one that
+  applies to them alone; once confirmed for a workspace or a group, its
+  approvers retire it. Decisions are audited (`preference.confirm`,
+  `preference.dismiss`, `preference.retire`), as are a distil
+  (`preference.distil`) and the weekly switch
+  (`preference.weekly_on|weekly_off`).
 - **Where it applies.** Confirmed preferences go to agents as guidance,
   never as permissions:
   - **pipeline runs:** a run's agent gets the workspace's and its groups'
     preferences, and the personal ones of the person the item was made
     for (the creating key's person, or a delegate key's
-    `X-Skopos-On-Behalf-Of`). They come with the claim and go in the plan,
+    `X-Skopos-On-Behalf-Of`: a delegate key, granted by root, speaks for
+    the people it names, here as for gate decisions). They come with the claim and go in the plan,
     implement, review and QA prompts, at most 8 KB. The run records which
     it got (`runs.preferences_rev`). A worker older than this release
     gets none, and stays healthy;
@@ -650,7 +666,7 @@ nothing until a person confirms it.
   (`GET /api/preferences/trend?workspace_id=`; root may add `person=`).
 - **API.** `GET /api/preferences?workspace_id=&person=&state=`, `POST
   /api/preferences/{id}/confirm` (`scope`, `text`, `note`), `…/dismiss`,
-  `…/retire` (`note`), `POST /api/preferences/distil`.
+  `…/retire` (`note`), `POST /api/preferences/distil`, `GET|PUT /api/preferences/weekly`.
 
 #### Review findings
 

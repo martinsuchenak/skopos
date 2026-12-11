@@ -1267,7 +1267,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := auth.RequireWorkspaceQuiet(ctx, r.WorkspaceID); err != nil {
+	if err := auth.RequireWorkspaceQuiet(ctx, r.WorkspaceID); err != nil || !s.seesRun(ctx, r) {
 		return nil, fmt.Errorf("%w: run %s", ErrNotFound, id)
 	}
 	return r, nil
@@ -1287,22 +1287,23 @@ func (s *Service) GetFull(ctx context.Context, id string) (*Run, error) {
 }
 
 func (s *Service) List(ctx context.Context, status Status, itemID string) ([]Run, error) {
-	if auth.ScopedContext(ctx) {
-		// Scoped keys see their slice: filter after read (runs are few).
-		all, err := s.storage.List(ctx, status, itemID)
-		if err != nil {
-			return nil, err
-		}
-		p := auth.PrincipalFromContext(ctx)
-		out := make([]Run, 0, len(all))
-		for _, r := range all {
-			if p.CanAccess(r.WorkspaceID) {
-				out = append(out, r)
-			}
-		}
-		return out, nil
+	all, err := s.storage.List(ctx, status, itemID)
+	if err != nil {
+		return nil, err
 	}
-	return s.storage.List(ctx, status, itemID)
+	p := auth.PrincipalFromContext(ctx)
+	if p.IsRoot() {
+		return all, nil
+	}
+	// Scoped keys see their slice, and nobody but its person a distil
+	// run: filter after read (runs are few).
+	out := make([]Run, 0, len(all))
+	for i := range all {
+		if p.CanAccess(all[i].WorkspaceID) && s.seesRun(ctx, &all[i]) {
+			out = append(out, all[i])
+		}
+	}
+	return out, nil
 }
 
 // callerKeyID is the requesting key ("" for root/internal callers), recorded
@@ -1327,7 +1328,30 @@ func (s *Service) checkScope(ctx context.Context, id string) error {
 	if err := auth.RequireWorkspaceQuiet(ctx, r.WorkspaceID); err != nil {
 		return fmt.Errorf("%w: run %s", ErrNotFound, id)
 	}
+	if !s.seesRun(ctx, r) {
+		return fmt.Errorf("%w: run %s", ErrNotFound, id)
+	}
 	return nil
+}
+
+// seesRun: a distil run (its summary, log, everything read by its id) is
+// its person's alone, and root's and the claiming key's: it is about their
+// captured prompts. Other runs: the workspace scope decides.
+func (s *Service) seesRun(ctx context.Context, r *Run) bool {
+	if r.Stage != StageDistil {
+		return true
+	}
+	p := auth.PrincipalFromContext(ctx)
+	if p.IsRoot() {
+		return true
+	}
+	// The key that claimed it: the worker executing it (any key may run a
+	// worker), never a run's token.
+	if p.Run == nil && p.KeyID != "" && p.KeyID == r.ClaimedKeyID {
+		return true
+	}
+	person, err := s.storage.ItemPerson(ctx, r.ItemID)
+	return err == nil && p.SeesPersonal(person)
 }
 
 // chainNote records a chain failure on the run (best-effort; serves as the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/martinsuchenak/skopos/internal/findings"
 	"github.com/martinsuchenak/skopos/internal/policy"
+	"slices"
 	"time"
 )
 
@@ -644,6 +645,19 @@ type RunPreferences struct {
 // preferences in its agent's prompt. Preferences are guidance: a worker
 // without it is handed none and stays healthy.
 const FeatureRunPreferences = "run_preferences"
+
+// FeatureRunAdvisory is the claim feature of a worker that runs the watch
+// and distil stages. An older worker does not know them and would cancel
+// such a run as inadmissible: it is never handed one.
+const FeatureRunAdvisory = "run_advisory"
+
+// takesStage: the claiming worker's release can run a run of this stage.
+func (in ClaimInput) takesStage(stage string) bool {
+	if stage != StageWatch && stage != StageDistil {
+		return true
+	}
+	return slices.Contains(in.Features, FeatureRunAdvisory)
+}
 
 // FeatureRunBrief is the claim feature of a worker that takes a run's
 // focus brief from the claim answer. One that does not would run a member

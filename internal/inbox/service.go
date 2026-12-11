@@ -351,6 +351,15 @@ func (s *Service) requireItemScopeQuiet(ctx context.Context, itemID string) erro
 	if err := auth.RequireWorkspaceQuiet(ctx, ws); err != nil {
 		return fmt.Errorf("%w: item %s", ErrNotFound, itemID)
 	}
+	// A distil's item reads as not found to anyone but its person (and
+	// root and internal callers): it is about their captures.
+	kind, person, err := s.store.ItemOwner(ctx, strings.TrimSpace(itemID))
+	if err != nil {
+		return err
+	}
+	if kind == KindDistil && !auth.PrincipalFromContext(ctx).SeesPersonal(person) {
+		return fmt.Errorf("%w: item %s", ErrNotFound, itemID)
+	}
 	return nil
 }
 

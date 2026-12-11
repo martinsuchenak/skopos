@@ -20,6 +20,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/ids"
 	"github.com/martinsuchenak/skopos/internal/pipeline"
 	"github.com/martinsuchenak/skopos/internal/runs"
+	"github.com/martinsuchenak/skopos/internal/textcut"
 )
 
 // Groups resolves workspace groups (the pipeline's storage).
@@ -411,7 +412,11 @@ func (s *Service) ownOrScope(ctx context.Context, pref *Preference) error {
 	if err := notAgent(p); err != nil {
 		return err
 	}
-	if person, err := captures.PersonOf(p); err == nil && person == pref.Person {
+	// Its person decides their own candidate, and retires what applies to
+	// them alone; once confirmed for a workspace or a group it is the
+	// approvers' there.
+	if person, err := captures.PersonOf(p); err == nil && person == pref.Person &&
+		(pref.State == StateCandidate || pref.Scope == ScopePersonal) {
 		return nil
 	}
 	return s.mayDecideScope(ctx, pref, pref.Scope)
@@ -421,10 +426,7 @@ func (s *Service) ownOrScope(ctx context.Context, pref *Preference) error {
 // state loses), with an audit entry.
 func (s *Service) decide(ctx context.Context, pref *Preference, kind, scope, text, note, via string) error {
 	actor, _ := auth.Actor(ctx)
-	note = strings.TrimSpace(note)
-	if len(note) > 1000 {
-		note = note[:1000]
-	}
+	note = textcut.Truncate(strings.TrimSpace(note), 1000)
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO preference_updates (id, preference_id, kind, scope, text, actor, via, note, created_ms)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?

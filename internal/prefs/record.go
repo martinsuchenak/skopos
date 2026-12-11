@@ -8,12 +8,14 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
 	"github.com/martinsuchenak/skopos/internal/captures"
 	"github.com/martinsuchenak/skopos/internal/dbtime"
 	"github.com/martinsuchenak/skopos/internal/ids"
 	"github.com/martinsuchenak/skopos/internal/runs"
+	"github.com/martinsuchenak/skopos/internal/textcut"
 )
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -131,9 +133,7 @@ func (s *Service) captures(ctx context.Context, q querier, d *distil) ([]Capture
 		}
 		c.At = time.UnixMilli(ms).UTC()
 		c.Prompt = cut(c.Prompt, promptCut)
-		if len(c.Context) > contextCut {
-			c.Context = "…" + c.Context[len(c.Context)-contextCut:]
-		}
+		c.Context = tailCut(c.Context, contextCut)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -211,7 +211,19 @@ func cut(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	return textcut.Truncate(s, max) + "…"
+}
+
+// tailCut keeps the last max bytes of s, from a character's start.
+func tailCut(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	start := len(s) - max
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
 }
 
 // Result is what a distil run answers.

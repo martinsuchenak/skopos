@@ -60,7 +60,10 @@ versions follow [Semantic Versioning](https://semver.org/).
   `skopos_context` for hands-on sessions. A distil runs weekly with
   `distil` in the watcher's mode (Mondays, per person with five or more
   captures since their last), or by hand (**Distil my captures now**,
-  `POST /api/preferences/distil`). Each distil also counts the period's
+  `POST /api/preferences/distil`); weekly only for the people who ask
+  for it in the workspace (**Distil my captures weekly**,
+  `/api/preferences/weekly`). A distil's run, log and item are its
+  person's: other keys of the workspace do not see them. Each distil also counts the period's
   corrections and the ones that repeat a confirmed preference: a confirmed
   preference shows how often it came back, and the view lists your
   corrections per session over time. API: `/api/preferences`,

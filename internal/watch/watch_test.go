@@ -62,7 +62,7 @@ type fakeItems struct {
 func (f *fakeItems) ReadItem(ctx context.Context, id string) (*inbox.Item, error) {
 	var it inbox.Item
 	var st string
-	err := f.db.QueryRowContext(ctx, `SELECT id, workspace_id, title, status FROM inbox_items WHERE id = ?`, id).Scan(&it.ID, &it.WorkspaceID, &it.Title, &st)
+	err := f.db.QueryRowContext(ctx, `SELECT id, workspace_id, title, status, kind FROM inbox_items WHERE id = ?`, id).Scan(&it.ID, &it.WorkspaceID, &it.Title, &st, &it.Kind)
 	if err != nil {
 		return nil, inbox.ErrNotFound
 	}
@@ -280,6 +280,17 @@ func TestRunNow(t *testing.T) {
 	}
 	if _, err := svc.RunNow(ctx, "done1", "", "dashboard"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a second watch while one is queued: %v", err)
+	}
+	// A hidden item (a person's distil, a week's watch) is closed too, but
+	// not work to watch.
+	for _, kind := range []string{"distil", "period"} {
+		addItem(t, conn, kind+"1", "ws", "done")
+		if _, err := conn.Exec(`UPDATE inbox_items SET kind = ? WHERE id = ?`, kind, kind+"1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RunNow(ctx, kind+"1", "", "dashboard"); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("a %s item: %v", kind, err)
+		}
 	}
 }
 

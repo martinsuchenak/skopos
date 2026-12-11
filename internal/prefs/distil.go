@@ -90,11 +90,18 @@ func (s *Service) distilOf(ctx context.Context, q interface {
 	return &d, nil
 }
 
+// holdingStatuses are the run statuses of a distil that holds its captures:
+// in flight or succeeded. Only failed and cancelled ones give them back.
+const holdingStatuses = `('queued', 'claimed', 'running', 'paused', 'interrupted', 'succeeded')`
+
 // since is where a person's next distil in a workspace starts: their last
 // one's end, at most distilReach back.
 func (s *Service) since(ctx context.Context, ws, person string) (time.Time, error) {
 	var last sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(to_ms) FROM distil_runs WHERE workspace_id = ? AND person = ?`, ws, person).Scan(&last); err != nil {
+	// A distil that failed or was cancelled leaves its captures for the
+	// next; one that succeeded or is still in flight holds them.
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(d.to_ms) FROM distil_runs d JOIN runs r ON r.id = d.run_id
+		WHERE d.workspace_id = ? AND d.person = ? AND r.status IN `+holdingStatuses, ws, person).Scan(&last); err != nil {
 		return time.Time{}, err
 	}
 	reach := s.now().Add(-distilReach)
@@ -113,7 +120,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.workspace_id, c.person, COUNT(*) FROM captures c
 		WHERE c.workspace_id <> '' AND c.captured_ms >= ?
-		  AND c.captured_ms >= COALESCE((SELECT MAX(d.to_ms) FROM distil_runs d WHERE d.workspace_id = c.workspace_id AND d.person = c.person), 0)
+		  AND EXISTS (SELECT 1 FROM distil_weekly o WHERE o.workspace_id = c.workspace_id AND o.person = c.person)
+		  AND c.captured_ms >= COALESCE((SELECT MAX(d.to_ms) FROM distil_runs d JOIN runs r ON r.id = d.run_id
+		      WHERE d.workspace_id = c.workspace_id AND d.person = c.person AND r.status IN `+holdingStatuses+`), 0)
 		  AND NOT EXISTS (SELECT 1 FROM distil_runs d WHERE d.workspace_id = c.workspace_id AND d.person = c.person AND d.created_ms > ?)
 		GROUP BY c.workspace_id, c.person HAVING COUNT(*) >= ? ORDER BY 1, 2`,
 		now.Add(-distilReach).UnixMilli(), now.Add(-distilEvery).UnixMilli(), minCaptures)
@@ -180,9 +189,69 @@ func (s *Service) today(ctx context.Context, ws string) (bool, float64, error) {
 	return active > 0, spent.Float64, err
 }
 
+// Weekly reports whether the caller asked for the weekly distil of their
+// captures in ws.
+func (s *Service) Weekly(ctx context.Context, ws string) (bool, error) {
+	person, err := s.ownPerson(ctx, ws)
+	if err != nil {
+		return false, err
+	}
+	var n int
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM distil_weekly WHERE workspace_id = ? AND person = ?`, ws, person).Scan(&n)
+	return n > 0, err
+}
+
+// SetWeekly switches the weekly distil of the caller's own captures in ws
+// on or off: a person's captures are distilled only when they asked.
+func (s *Service) SetWeekly(ctx context.Context, ws string, on bool, via string) error {
+	person, err := s.ownPerson(ctx, ws)
+	if err != nil {
+		return err
+	}
+	var res sql.Result
+	if on {
+		res, err = s.db.ExecContext(ctx, `INSERT INTO distil_weekly (workspace_id, person, created_ms) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+			ws, person, s.now().UnixMilli())
+	} else {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM distil_weekly WHERE workspace_id = ? AND person = ?`, ws, person)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		action := "preference.weekly_off"
+		if on {
+			action = "preference.weekly_on"
+		}
+		s.record(ctx, audit.RecordInput{WorkspaceID: ws, EntityType: "workspace", EntityID: ws, Action: action, Via: via,
+			Notes: "weekly distil of " + person + "'s captures"})
+	}
+	return nil
+}
+
+// ownPerson is the caller's person, for a workspace in its scope.
+func (s *Service) ownPerson(ctx context.Context, ws string) (string, error) {
+	p := auth.PrincipalFromContext(ctx)
+	if err := notAgent(p); err != nil {
+		return "", err
+	}
+	person, err := captures.PersonOf(p)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(ws) == "" {
+		return "", fmt.Errorf("%w: workspace_id is required", ErrInvalidInput)
+	}
+	if err := auth.RequireWorkspace(ctx, ws); err != nil {
+		return "", err
+	}
+	return person, nil
+}
+
 // RunDistil distils the caller's own captures in a workspace now, from
 // their last distil there (at most 30 days back). The mode and the day's
 // budget do not apply.
+// One distil of a person's captures in a workspace runs at a time.
 func (s *Service) RunDistil(ctx context.Context, ws, via string) (*runs.Run, error) {
 	p := auth.PrincipalFromContext(ctx)
 	if err := notAgent(p); err != nil {
@@ -202,6 +271,14 @@ func (s *Service) RunDistil(ctx context.Context, ws, via string) (*runs.Run, err
 	}
 	if runner == "" {
 		return nil, fmt.Errorf("%w: no runner for the distil: set watch.runner or a review runner", ErrInvalidInput)
+	}
+	var active int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM distil_runs d JOIN runs r ON r.id = d.run_id
+		WHERE d.workspace_id = ? AND d.person = ? AND r.status IN ('queued', 'claimed', 'running', 'paused', 'interrupted')`, ws, person).Scan(&active); err != nil {
+		return nil, err
+	}
+	if active > 0 {
+		return nil, fmt.Errorf("%w: a distil of your captures in this workspace is still running", ErrConflict)
 	}
 	from, err := s.since(ctx, ws, person)
 	if err != nil {
@@ -233,8 +310,18 @@ func (s *Service) startDistil(ctx context.Context, ws, person string, from, to t
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_items (id, workspace_id, title, content, status, author_agent_id, kind, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'done', 'distil', ?, ?, ?)`, item, ws, title, content, inbox.KindDistil, dbtime.Format(now), dbtime.Format(now)); err != nil {
+	// The item's person is the distil's: only they (and root) read it, its
+	// run or the run's log.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_items (id, workspace_id, title, content, status, author_agent_id, kind, person, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'done', 'distil', ?, ?, ?, ?)`, item, ws, title, content, inbox.KindDistil, person, dbtime.Format(now), dbtime.Format(now)); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	// A distil from the same point that failed gives its place up: its
+	// captures were never settled (since). Its item and run stay.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM distil_runs WHERE workspace_id = ? AND person = ? AND from_ms = ? AND run_id <> ''
+		AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = distil_runs.run_id AND r.status IN `+holdingStatuses+`)`,
+		ws, person, from.UnixMilli()); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}

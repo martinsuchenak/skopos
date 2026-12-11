@@ -976,6 +976,16 @@ CREATE TABLE IF NOT EXISTS distil_runs (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_distil_runs ON distil_runs(workspace_id, person, from_ms);
 
+-- distil_weekly: the people who asked for the weekly distil of their own
+-- captures in a workspace. The watcher's mode `distil` switches the sweep
+-- on for a workspace; it distils only these people.
+CREATE TABLE IF NOT EXISTS distil_weekly (
+    workspace_id TEXT NOT NULL,
+    person       TEXT NOT NULL,
+    created_ms   INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, person)
+) STRICT;
+
 -- A correction captured after a preference covering it was confirmed: the
 -- preference is not reaching the agent, or is not followed. Recorded by a
 -- distil run that names it (repeats in its answer).

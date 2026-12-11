@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
 	"github.com/martinsuchenak/skopos/internal/db"
@@ -258,13 +259,17 @@ func TestConfirmRules(t *testing.T) {
 	if p, err := s.Confirm(bobAll, team, ConfirmInput{Scope: "group:g1"}, "api"); err != nil || p.Scope != "group:g1" {
 		t.Fatalf("an approver of every member: %+v %v", p, err)
 	}
-	// ann, its person, may retire it; a run token may do nothing here.
+	// Confirmed for the workspace or a group it is the approvers' there:
+	// not its person's to retire; a run token may do nothing here.
 	run := as(&auth.Principal{KeyID: "run:r", Run: &auth.RunIdentity{ID: "r", WorkspaceID: "ws", Stage: runs.StageImplement}})
 	if _, err := s.Retire(run, team, "", "api"); !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrForbidden) {
 		t.Fatalf("a run token: %v", err)
 	}
-	if p, err := s.Retire(ann, team, "no longer", "api"); err != nil || p.State != StateRetired {
-		t.Fatalf("ann retires: %+v %v", p, err)
+	if _, err := s.Retire(ann, team, "no longer", "api"); err == nil {
+		t.Fatal("ann retired a group's preference")
+	}
+	if p, err := s.Retire(bobAll, team, "no longer", "api"); err != nil || p.State != StateRetired {
+		t.Fatalf("the group's approver retires: %+v %v", p, err)
 	}
 	if _, err := s.Dismiss(ann, team, "", "api"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("dismissing a retired one: %v", err)
@@ -325,6 +330,19 @@ func TestSweepAndByHand(t *testing.T) {
 	for i := 0; i < minCaptures-1; i++ {
 		capture(t, conn, "bob", "ws", "c", monday.Add(-time.Duration(i+1)*time.Hour))
 	}
+	// Nobody asked for it yet: the mode alone distils no one.
+	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 0 {
+		t.Fatalf("not asked: %d %v", len(q.queued), err)
+	}
+	ann := as(person("ann", false, "ws"))
+	for _, who := range []context.Context{ann, as(person("bob", false, "ws"))} {
+		if err := s.SetWeekly(who, "ws", true, "api"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if on, err := s.Weekly(ann, "ws"); err != nil || !on {
+		t.Fatalf("weekly: %v %v", on, err)
+	}
 	if err := s.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -336,19 +354,42 @@ func TestSweepAndByHand(t *testing.T) {
 	if kind != "distil" || who != "ann" {
 		t.Fatalf("hidden item: %q %q", kind, who)
 	}
+	// While it is in flight it holds its captures: by hand is refused, and
+	// the next distil would start at its end.
+	if _, err := s.RunDistil(ann, "ws", "api"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("by hand while one is queued: %v", err)
+	}
+	var queuedTo int64
+	_ = conn.QueryRow(`SELECT to_ms FROM distil_runs`).Scan(&queuedTo)
+	if from, err := s.since(context.Background(), "ws", "ann"); err != nil || from.UnixMilli() != queuedTo {
+		t.Fatalf("since while queued: %v %v (to %d)", from, err, queuedTo)
+	}
+	// A distil that failed settles nothing: by hand starts from the same
+	// point again, and takes the failed one's place.
+	var firstFrom int64
+	_ = conn.QueryRow(`SELECT from_ms FROM distil_runs`).Scan(&firstFrom)
+	exec(t, conn, `UPDATE runs SET status = 'failed'`)
+	if _, err := s.RunDistil(ann, "ws", "api"); err != nil || len(q.queued) != 2 {
+		t.Fatalf("after a failure: %v", err)
+	}
+	var rows int
+	var from int64
+	_ = conn.QueryRow(`SELECT COUNT(*), MAX(from_ms) FROM distil_runs`).Scan(&rows, &from)
+	if rows != 1 || from != firstFrom {
+		t.Fatalf("the retry: %d rows from %d (first %d)", rows, from, firstFrom)
+	}
 	// Done for the week: nothing more, even once the run is over.
 	exec(t, conn, `UPDATE runs SET status = 'succeeded'`)
-	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 1 {
+	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 2 {
 		t.Fatalf("a second sweep: %d %v", len(q.queued), err)
 	}
 	// By hand: from the last distil's end, so nothing new is there yet.
-	ann := as(person("ann", false, "ws"))
 	if _, err := s.RunDistil(ann, "ws", "api"); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("nothing new: %v", err)
 	}
 	capture(t, conn, "ann", "ws", "new", monday.Add(30*time.Second))
 	s.now = func() time.Time { return monday.Add(2 * time.Minute) }
-	if _, err := s.RunDistil(ann, "ws", "api"); err != nil || len(q.queued) != 2 {
+	if _, err := s.RunDistil(ann, "ws", "api"); err != nil || len(q.queued) != 3 {
 		t.Fatalf("by hand: %v", err)
 	}
 	if _, err := s.RunDistil(as(person("ann", false, "other")), "ws", "api"); !errors.Is(err, auth.ErrOutOfScope) {
@@ -360,8 +401,19 @@ func TestSweepAndByHand(t *testing.T) {
 	for i := 0; i < minCaptures; i++ {
 		capture(t, conn, "ann", "ws", "c", monday.Add(7*24*time.Hour-time.Duration(i+1)*time.Hour))
 	}
-	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 2 {
+	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 3 {
 		t.Fatalf("mode off: %d %v", len(q.queued), err)
+	}
+	// Asked off: the person's word stops it, whatever the mode.
+	on.Mode = "distil"
+	if err := s.SetWeekly(ann, "ws", false, "api"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(context.Background()); err != nil || len(q.queued) != 3 {
+		t.Fatalf("asked off: %d %v", len(q.queued), err)
+	}
+	if err := s.SetWeekly(as(&auth.Principal{KeyID: "run:r", Run: &auth.RunIdentity{ID: "r", WorkspaceID: "ws"}}), "ws", true, "api"); err == nil {
+		t.Fatal("a run token asked for a person's distil")
 	}
 }
 
@@ -453,5 +505,18 @@ func TestRepeatsAndTrend(t *testing.T) {
 	}
 	if got, err := s.Trend(root, "ws", "ann"); err != nil || len(got) != len(trend) {
 		t.Fatalf("root reads anyone's: %v", err)
+	}
+}
+
+// Cuts never split a character, at the head or at the tail.
+func TestCutsKeepCharacters(t *testing.T) {
+	s := strings.Repeat("é", 10) // two bytes each
+	for _, got := range []string{cut(s, 5), tailCut(s, 5)} {
+		if !utf8.ValidString(got) {
+			t.Fatalf("split a character: %q", got)
+		}
+	}
+	if tailCut("abc", 5) != "abc" || tailCut("abcdef", 3) != "…def" {
+		t.Fatal("tailCut")
 	}
 }

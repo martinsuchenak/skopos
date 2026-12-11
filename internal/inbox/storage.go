@@ -55,6 +55,7 @@ type Store interface {
 	// Normally exactly one row; more means duplicate numbers (defensive).
 	ItemsByPriority(ctx context.Context, workspaceID string, priority int) ([]Item, error)
 	ItemWorkspace(ctx context.Context, id string) (string, error)
+	ItemOwner(ctx context.Context, id string) (kind, person string, err error)
 	PlanWorkspace(ctx context.Context, planID string) (string, error)
 	UpdateItem(ctx context.Context, id, workspace, title, content, tagsJSON string, priority *int, updatedAt time.Time) error
 	// ReorderItems assigns priorities 1..N to ids, in order, atomically.
@@ -364,6 +365,16 @@ func (s *Storage) ItemsByPriority(ctx context.Context, workspaceID string, prior
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// ItemOwner is an item's kind and person: a distil's hidden item is its
+// person's alone.
+func (s *Storage) ItemOwner(ctx context.Context, id string) (kind, person string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT kind, person FROM inbox_items WHERE id = ?`, id).Scan(&kind, &person)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", fmt.Errorf("%w: item %s", ErrNotFound, id)
+	}
+	return kind, person, err
 }
 
 // ItemWorkspace returns the item's workspace for authorization ("" when the

@@ -3172,6 +3172,33 @@ paths:
                         per_session: { type: number }
         "401": { description: Unauthorized }
         "403": { description: Out of scope, another person's, a key with no person, a run token or a worker key }
+  /api/preferences/weekly:
+    get:
+      summary: Whether the caller's captures in a workspace are distilled weekly
+      operationId: getDistilWeekly
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The switch, content: { application/json: { schema: { $ref: "#/components/schemas/DistilWeekly" } } } }
+        "400": { description: No workspace }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope, a key with no person, a run token or a worker key }
+    put:
+      summary: Ask for, or stop, the weekly distil of the caller's own captures in a workspace
+      description: "The watcher's mode `distil` lets a workspace's weekly distils run; each person decides whether their own captures are distilled. Audited `preference.weekly_on|weekly_off`."
+      operationId: setDistilWeekly
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DistilWeekly" }
+      responses:
+        "200": { description: The switch now, content: { application/json: { schema: { $ref: "#/components/schemas/DistilWeekly" } } } }
+        "400": { description: No workspace, or a field the body does not take }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope, a key with no person, a run token or a worker key }
   /api/preferences/distil:
     post:
       summary: Distil the caller's own captures in a workspace now
@@ -3200,7 +3227,7 @@ paths:
         "400": { description: No captures since the last distil, or no runner }
         "401": { description: Unauthorized }
         "403": { description: Out of scope, a key with no person, a run token or a worker key }
-        "409": { description: A distil from this point is running or ran }
+        "409": { description: A distil of the caller's captures in the workspace is still in flight, or one from this point ran }
   /api/preferences/{id}/confirm:
     post:
       summary: Confirm a candidate preference
@@ -5142,6 +5169,12 @@ components:
         the accessible workspaces), by-id operations return 404, and writes
         require workspace_id for every principal including root.
   schemas:
+    DistilWeekly:
+      type: object
+      required: [workspace_id]
+      properties:
+        workspace_id: { type: string }
+        on: { type: boolean }
     CaptureInput:
       type: object
       required: [prompt]
