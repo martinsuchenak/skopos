@@ -63,7 +63,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	since := s.now().Add(-sweepWindow).UnixMilli()
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT i.id, i.workspace_id FROM inbox_items i
-		WHERE i.status IN ('done', 'discarded') AND i.status_since_ms >= ?
+		WHERE i.kind = '' AND i.status IN ('done', 'discarded') AND i.status_since_ms >= ?
 		  AND EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage <> ?)
 		  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage = ?)
 		  AND NOT EXISTS (SELECT 1 FROM watch_skips k WHERE k.item_id = i.id)
@@ -187,8 +187,9 @@ func (s *Service) handledOutcome(ctx context.Context, c candidate, runID, skippe
 	}
 }
 
-// today reports whether a watch of the workspace is in flight, and what its
-// watches cost since the start of the day (UTC).
+// today reports whether a watch or distil of the workspace is in flight,
+// and what they cost since the start of the day (UTC): the two share one
+// budget and run one at a time (internal/prefs reads it the same way).
 func (s *Service) today(ctx context.Context, ws string) (bool, float64, error) {
 	now := s.now().UTC()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
@@ -197,7 +198,7 @@ func (s *Service) today(ctx context.Context, ws string) (bool, float64, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(status IN ('queued', 'claimed', 'running', 'paused')), 0),
 			SUM(CASE WHEN created_at >= ? THEN cost_usd END)
-		FROM runs WHERE workspace_id = ? AND stage = ?`, dbtime.Format(day), ws, runs.StageWatch).Scan(&active, &spent)
+		FROM runs WHERE workspace_id = ? AND stage IN (?, ?)`, dbtime.Format(day), ws, runs.StageWatch, runs.StageDistil).Scan(&active, &spent)
 	return active > 0, spent.Float64, err
 }
 

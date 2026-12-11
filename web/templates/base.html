@@ -67,6 +67,10 @@
                 <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                 Watcher
             </button>
+            <button type="button" @click="switchView('prefs')" class="nav-item" :aria-current="activeView === 'prefs' ? 'page' : null">
+                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75"/></svg>
+                Preferences
+            </button>
             <button type="button" @click="switchView('webhooks')" class="nav-item" data-role="approver" style="display: none" :aria-current="activeView === 'webhooks' ? 'page' : null">
                 <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/></svg>
                 Webhooks
@@ -859,6 +863,61 @@
             </section>
 
             <!-- ===================== API KEYS ===================== -->
+            <!-- Preferences: what a distil run found in a person's captured
+                 prompts and decisions, confirmed by people before any agent
+                 is handed it (internal/prefs). -->
+            <section x-show="activeView === 'prefs'" x-cloak aria-labelledby="prefs-title">
+                <div class="mb-4 flex flex-wrap items-center gap-2">
+                    <h2 id="prefs-title" class="sr-only">Preferences</h2>
+                    <select :value="prefs.state" @change="setPrefsState($event.target.value)" class="fld-sm" aria-label="Which preferences">
+                        <option value="candidate">Candidates</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="dismissed">Dismissed</option>
+                        <option value="retired">Retired</option>
+                        <option value="">All</option>
+                    </select>
+                    <button type="button" x-show="activeWorkspace" @click="distilNow()" :disabled="prefs.busy" class="btn btn-sm ml-auto" title="An agent reads your captured prompts and decisions in this workspace since your last distil and proposes preferences">Distil my captures now</button>
+                </div>
+                <p class="mb-4 text-xs text-zinc-500">A candidate is what a distil run read in someone's corrections to agents. Confirmed, it goes into the prompts of agents working for that person, in the workspace, or in the group, as you choose.</p>
+                <p x-show="prefs.loading && prefs.list.length === 0" class="empty-state" role="status">Loading…</p>
+                <p x-show="!prefs.loading && prefs.list.length === 0" class="empty-state">No preferences here.</p>
+                <ul class="space-y-3" x-show="prefs.list.length > 0" aria-label="Preferences">
+                    <template x-for="p in prefs.list" :key="p.id + p.state">
+                        <li class="card p-4 text-sm">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="badge tone-accent" x-text="p.kind"></span>
+                                <span class="badge" x-text="prefScopeText(p)"></span>
+                                <span class="badge" :class="toneOf('status', p.state === 'candidate' ? 'queued' : (p.state === 'confirmed' ? 'succeeded' : 'cancelled'))" x-text="p.state"></span>
+                                <span class="text-xs text-zinc-400" x-text="p.person"></span>
+                                <span x-show="!activeWorkspace" class="text-xs text-zinc-500" x-text="compactWorkspace(p.workspace_id)"></span>
+                                <span x-show="p.conflicts_with" class="badge tone-warn">conflicts with another</span>
+                                <time class="ml-auto text-xs text-zinc-500" :datetime="p.created_at" :title="timeFull(p.created_at)" x-text="timeWhen(p.created_at)"></time>
+                            </div>
+                            <p x-show="p.state !== 'candidate'" class="mt-2 whitespace-pre-wrap text-zinc-300" x-text="p.text"></p>
+                            <p class="mt-1 text-xs text-zinc-500" x-text="'Rests on ' + p.evidence.length + (p.evidence.length === 1 ? ' correction or decision' : ' corrections and decisions')"></p>
+                            <p x-show="p.decision" class="mt-1 text-xs text-zinc-500" x-text="prefDecisionText(p)"></p>
+                            <div x-show="p.state === 'candidate'" class="mt-2 space-y-2">
+                                <textarea :value="prefEdit(p).text" @input="setPrefEdit(p, 'text', $event.target.value)" rows="2" class="fld w-full" :aria-label="'Text of the preference'"></textarea>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <select :value="prefEdit(p).scope" @change="setPrefEdit(p, 'scope', $event.target.value)" class="fld-sm" aria-label="Who it applies to">
+                                        <template x-for="s in prefScopes(p)" :key="s.value">
+                                            <option :value="s.value" :selected="s.value === prefEdit(p).scope" x-text="s.label"></option>
+                                        </template>
+                                    </select>
+                                    <input type="text" :value="prefEdit(p).note" @input="setPrefEdit(p, 'note', $event.target.value)" class="fld-sm min-w-40 flex-1" autocomplete="off" placeholder="Note (optional)" aria-label="Note on the decision">
+                                    <button type="button" @click="decidePref(p, 'confirm')" :disabled="prefs.busy" class="btn btn-sm">Confirm</button>
+                                    <button type="button" @click="decidePref(p, 'dismiss')" :disabled="prefs.busy" class="btn btn-sm btn-ghost">Dismiss</button>
+                                </div>
+                            </div>
+                            <div x-show="p.state === 'confirmed'" class="mt-2 flex flex-wrap items-center gap-2">
+                                <input type="text" :value="prefEdit(p).note" @input="setPrefEdit(p, 'note', $event.target.value)" class="fld-sm min-w-40 flex-1" autocomplete="off" placeholder="Note (optional)" aria-label="Note on retiring it">
+                                <button type="button" @click="decidePref(p, 'retire')" :disabled="prefs.busy" class="btn btn-sm btn-ghost">Retire</button>
+                            </div>
+                        </li>
+                    </template>
+                </ul>
+            </section>
+
             <!-- Watcher: what the watcher proposed across a workspace's
                  items (a proposal repeated on later items is one group),
                  how its proposals fared, and the months it is meant to move. -->
@@ -1425,7 +1484,8 @@
                                 <option value="close,outcome,period">When it closes, its outcome differs, and weekly</option>
                             </select>
                             <input type="text" list="pipe-runners" x-model="pipe.watchRunner" x-show="pipe.watchMode" class="fld max-w-40" placeholder="review runner" autocomplete="off" aria-label="Runner the watcher uses (empty: the first review runner)" />
-                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="pipe.watchMode && pipe.watchMode !== 'off'" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches, in dollars" />
+                            <input type="number" min="0" step="0.5" x-model="pipe.watchBudget" x-show="(pipe.watchMode && pipe.watchMode !== 'off') || pipe.watchDistil" class="fld max-w-28" placeholder="$5 a day" aria-label="Daily budget for automatic watches and distils, in dollars" />
+                            <label class="flex items-center gap-2 text-sm text-zinc-300"><input type="checkbox" x-model="pipe.watchDistil" /> Distil preferences weekly</label>
                         </div>
                         <p id="pipe-watch-hint" class="mt-1 text-xs text-zinc-500" x-text="pipeWatchHint()"></p>
                     </fieldset>

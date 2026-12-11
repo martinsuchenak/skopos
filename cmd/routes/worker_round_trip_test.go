@@ -32,6 +32,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/itemtext"
 	"github.com/martinsuchenak/skopos/internal/pipeline"
 	"github.com/martinsuchenak/skopos/internal/plans"
+	"github.com/martinsuchenak/skopos/internal/prefs"
 	"github.com/martinsuchenak/skopos/internal/qa"
 	"github.com/martinsuchenak/skopos/internal/rest"
 	"github.com/martinsuchenak/skopos/internal/runs"
@@ -330,6 +331,11 @@ func workerStackWith(t *testing.T, configure func(*runs.Service)) (*sql.DB, stri
 		return pipelineService.Prefs(ctx, ws)
 	})
 	runsService.SetBriefSource(pipelineService.RunBrief, pipelineService.HoldsBriefs)
+	// Preferences, as serve.go wires them.
+	prefsService := prefs.NewService(sqlDB, pipelineStorage, runsService, pipelineService)
+	prefsService.SetAuditRecorder(auditService)
+	runsService.SetDistilRecorder(prefsService)
+	runsService.SetPreferencesSource(prefsService.RunPreferences)
 	inboxService.SetSecondOpinionDefault(pipelineService.SecondOpinionRunner)
 	// Items started from a template (pipeline item templates).
 	inboxService.SetTemplates(func(ctx context.Context, ws, name string) (*inbox.ItemTemplate, error) {
@@ -372,6 +378,7 @@ func workerStackWith(t *testing.T, configure func(*runs.Service)) (*sql.DB, stri
 	apiMux := http.NewServeMux()
 	RegisterRoutes(webMux, apiMux, st, bb, pl, ib, ws, nil, ak, rh)
 	RegisterPipelineRoutes(apiMux, pipeline.NewHandler(pipelineService, authn))
+	RegisterPrefsRoutes(apiMux, prefs.NewHandler(prefsService))
 	schedulesService := schedules.NewService(sqlDB, pipelineService, inboxService)
 	schedulesService.SetAuditRecorder(auditService)
 	RegisterScheduleRoutes(apiMux, schedules.NewHandler(schedulesService, authn))

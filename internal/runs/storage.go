@@ -35,6 +35,9 @@ type Storage struct {
 	// watch records a watch run's result in the report transaction
 	// (internal/watch; nil = none).
 	watch WatchRecorder
+	// distil records a distil run's candidates (internal/prefs), with the
+	// same signature as a watch's.
+	distil WatchRecorder
 }
 
 // WatchRecorder stores a watch run's result (internal/watch).
@@ -550,6 +553,13 @@ func (s *Storage) SetConfigRev(ctx context.Context, id string, attempt int, rev 
 	return nil
 }
 
+// SetPreferencesRev records which confirmed preferences a claim handed the
+// run's attempt.
+func (s *Storage) SetPreferencesRev(ctx context.Context, id string, attempt int, rev string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET preferences_rev = ? WHERE id = ? AND attempt = ? AND status = ?`, rev, id, attempt, string(StatusClaimed))
+	return err
+}
+
 func (s *Storage) Get(ctx context.Context, id string) (*Run, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id)
 	return scanRun(row)
@@ -1063,6 +1073,12 @@ func (s *Storage) Report(ctx context.Context, id, workerID, keyID, tokenHash str
 	// A watch run's observations and proposals, with the report.
 	if run.Stage == StageWatch && run.Status == StatusSucceeded && s.watch != nil {
 		if err := s.watch.RecordWatch(ctx, tx, run, in.Watch, now); err != nil {
+			return nil, err
+		}
+	}
+	// A distil run's candidate preferences, with the report.
+	if run.Stage == StageDistil && run.Status == StatusSucceeded && s.distil != nil {
+		if err := s.distil.RecordWatch(ctx, tx, run, in.Watch, now); err != nil {
 			return nil, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/martinsuchenak/skopos/internal/approvals"
 	"github.com/martinsuchenak/skopos/internal/auth"
+	"github.com/martinsuchenak/skopos/internal/captures"
 	"github.com/martinsuchenak/skopos/internal/events"
 	"github.com/martinsuchenak/skopos/internal/ids"
 	"github.com/martinsuchenak/skopos/internal/integrations"
@@ -181,6 +182,25 @@ func (s *Service) publishItem(ctx context.Context, itemID string) {
 	s.publisher.Publish(events.Event{Type: events.TypeInbox, Workspace: ws})
 }
 
+// personFor is the person an item is made for: a delegate key's person on
+// whose behalf it acts, else the key's person (root's owner); "" for a key
+// that names none. Their confirmed preferences reach the item's runs.
+func personFor(p *auth.Principal) string {
+	// The server's own callers (the Slack relay, schedules) act as root
+	// under a KeyID of their own: no person's preferences follow them.
+	if p != nil && p.Root && p.KeyID != "" {
+		return ""
+	}
+	if p != nil && p.OnBehalfOf != "" {
+		return p.OnBehalfOf
+	}
+	person, err := captures.PersonOf(p)
+	if err != nil {
+		return ""
+	}
+	return person
+}
+
 func (s *Service) CreateItem(ctx context.Context, input CreateInput) (*Item, error) {
 	input.AuthorAgentID = strings.TrimSpace(input.AuthorAgentID)
 	input.WorkspaceID = strings.TrimSpace(input.WorkspaceID)
@@ -271,6 +291,7 @@ func (s *Service) CreateItem(ctx context.Context, input CreateInput) (*Item, err
 		Status:        StatusOpen,
 		Priority:      priority,
 		AuthorAgentID: input.AuthorAgentID,
+		Person:        personFor(auth.PrincipalFromContext(ctx)),
 		Agents:        agents,
 		Branch:        branch,
 		Ref:           ref,

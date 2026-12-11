@@ -35,6 +35,10 @@ type Status string
 // workspace's closed items: done from the start, never listed.
 const KindPeriod = "period"
 
+// KindDistil marks the hidden item a distil run (a person's captured
+// prompts into candidate preferences, internal/prefs) is carried by.
+const KindDistil = "distil"
+
 const (
 	StatusOpen       Status = "open"
 	StatusInProgress Status = "in_progress"
@@ -172,6 +176,10 @@ type Item struct {
 	// Kind: "" for an item people work; KindPeriod for the watcher's hidden
 	// item that carries a weekly watch (internal/watch).
 	Kind string `json:"kind,omitempty"`
+	// Person: who the item was made for (the creating key's person, or a
+	// delegate's); their confirmed preferences reach its runs
+	// (internal/prefs).
+	Person string `json:"person,omitempty"`
 	// Outcome: what became of the item's branch after sign-off, when the
 	// worker reported it (outcome.go).
 	Outcome *BranchOutcome `json:"outcome,omitempty"`

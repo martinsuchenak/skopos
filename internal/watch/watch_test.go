@@ -792,3 +792,31 @@ func TestBaselineCountsWeeklyWatchCost(t *testing.T) {
 		t.Fatalf("the week's watch in the month, its item not: %+v %v", months, err)
 	}
 }
+
+// A hidden item (a distil's, a period's) is never watched as a closed item,
+// nor counted among the closed items of a month.
+func TestSweepPassesOverHiddenItems(t *testing.T) {
+	conn := testDB(t)
+	ts := dbtime.Format(time.Now())
+	if _, err := conn.Exec(`INSERT INTO inbox_items (id, workspace_id, title, author_agent_id, status, kind, created_at, updated_at) VALUES ('d1', 'ws', 'Distil: ann', 'distil', 'done', 'distil', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	addRun(t, conn, "r1", "ws", "d1", runs.StageDistil, "succeeded", 0.5)
+	q := &fakeQueue{db: conn}
+	svc := NewService(conn, &fakeItems{db: conn}, q, fakeSettings{"ws": {Mode: "close"}})
+	if err := svc.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.queued) != 0 {
+		t.Fatalf("a distil's item was watched: %+v", q.queued)
+	}
+	months, err := svc.Baseline(as(approver("ws")), "ws", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range months {
+		if m.Items != 0 {
+			t.Fatalf("a hidden item counted: %+v", m)
+		}
+	}
+}

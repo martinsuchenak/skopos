@@ -215,7 +215,7 @@ func (s *Service) Baseline(ctx context.Context, ws string, months int) ([]Month,
 		WITH closed AS (
 			SELECT i.id, i.status, strftime('%Y-%m', i.status_since_ms / 1000, 'unixepoch') AS month
 			FROM inbox_items i
-			WHERE i.workspace_id = ? AND i.status IN ('done', 'discarded') AND i.status_since_ms >= ?
+			WHERE i.kind = '' AND i.workspace_id = ? AND i.status IN ('done', 'discarded') AND i.status_since_ms >= ?
 			  AND EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage NOT IN ('watch', 'second_opinion'))
 		)
 		SELECT c.month, COUNT(*), SUM(c.status = 'done'), SUM(c.status = 'discarded'),

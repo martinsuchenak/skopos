@@ -24,7 +24,7 @@ const StageEmbeddings = "embeddings"
 // stages a rule may name: the pipeline's, and embeddings.
 var stages = map[string]bool{
 	"plan": true, "implement": true, "review": true, "qa": true,
-	"compare": true, "synthesize": true, "second_opinion": true, "watch": true, StageEmbeddings: true,
+	"compare": true, "synthesize": true, "second_opinion": true, "watch": true, "distil": true, StageEmbeddings: true,
 }
 
 // kinds a rule may name: the runner kinds the worker knows.

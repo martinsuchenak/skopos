@@ -77,7 +77,7 @@ sees the selection when approving the plan. Do not select skills that do not app
 {{end}}{{if .Requested}}
 The item is tagged with these skills; they are always included: {{range $i, $n := .Requested}}{{if $i}}, {{end}}`{{$n}}`{{end}}.
 {{end}}{{end}}
-{{with .Skopos}}{{template "skopos" .}}{{end}}# What to do
+{{with .Preferences}}{{template "preferences" .}}{{end}}{{with .Skopos}}{{template "skopos" .}}{{end}}# What to do
 
 1. Research the codebase before planning: read the relevant files{{with .Skopos}}{{if .IndexBranch}}, and use the skopos
    code tools{{if .Semantic}} (`code_find` to locate code by what it does){{end}} for symbols, callers and impact{{end}}{{end}}.

@@ -166,6 +166,8 @@ var restAreas = []struct{ prefix, area string }{
 	{"/api/reports", AreaStatus},
 	// Captures of the operator's words in hands-on sessions.
 	{"/api/captures", AreaStatus},
+	// Preferences: distilled from captures, decided by people (internal/prefs).
+	{"/api/preferences", AreaStatus},
 	{"/api/runs", AreaRuns},
 	{"/api/workers", AreaRuns},
 	{"/api/workspaces", AreaWorkspaces},

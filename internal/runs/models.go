@@ -87,7 +87,18 @@ const (
 	// moves the item; its result is recorded by the watch package in the
 	// report's transaction (WatchRecorder).
 	StageWatch = "watch"
+	// StageDistil reads a person's captured prompts and gate decisions in
+	// one workspace and proposes candidate preferences (internal/prefs).
+	// Advisory like a watch: it runs on a hidden item (kind "distil") and
+	// its result is recorded in the report's transaction (DistilRecorder).
+	StageDistil = "distil"
 )
+
+// Advisory reports whether a stage only reads and records: it never moves
+// an item, never resumes with an amendment, and is never routed.
+func Advisory(stage string) bool {
+	return stage == StageSecondOpinion || stage == StageWatch || stage == StageDistil
+}
 
 // ResumeKind: how a takeover may continue (affinity's escape hatch).
 const (
@@ -166,6 +177,8 @@ type Run struct {
 	// (tokens.go): set ONLY in the claim response, valid while this
 	// attempt is being executed, scoped to the run's workspace.
 	AgentToken string `json:"agent_token,omitempty"`
+	// Preferences: in the claim answer only (RunPreferences).
+	Preferences *RunPreferences `json:"preferences,omitempty"`
 	// MCP is the MCP servers the run's agent gets, with their credentials:
 	// set ONLY in the claim response, for the run's workspace, never
 	// stored. nil = the server does not hold the workspace's MCP servers.
@@ -445,8 +458,9 @@ type ReportInput struct {
 	// Verdict: a second opinion's pass/fail. It reports succeeded either
 	// way (the review itself ran); the verdict is advisory.
 	Verdict string `json:"verdict,omitempty"`
-	// Watch: a watch run's result (internal/watch's Result), recorded by
-	// the WatchRecorder; ignored on other stages.
+	// Watch: a watch or distil run's result (internal/watch's Result,
+	// internal/prefs' Result), recorded by the WatchRecorder or the
+	// DistilRecorder; ignored on other stages.
 	Watch json.RawMessage `json:"watch,omitempty"`
 	// Retryable: a failure that was the worker's problem (setup, a hung
 	// check, git, the push, the provider) — the run goes back to the queue
@@ -616,6 +630,20 @@ type RunBrief struct {
 	// it; the worker gives the run back rather than use another text.
 	Unreadable bool `json:"unreadable,omitempty"`
 }
+
+// RunPreferences are the confirmed preferences that apply to a run's work
+// (internal/prefs): the item's person's own, the workspace's and its
+// groups'. In the claim answer only; the run records Rev.
+type RunPreferences struct {
+	Text  string `json:"text"`
+	Count int    `json:"count"`
+	Rev   string `json:"rev"`
+}
+
+// FeatureRunPreferences is the claim feature of a worker that puts a run's
+// preferences in its agent's prompt. Preferences are guidance: a worker
+// without it is handed none and stays healthy.
+const FeatureRunPreferences = "run_preferences"
 
 // FeatureRunBrief is the claim feature of a worker that takes a run's
 // focus brief from the claim answer. One that does not would run a member

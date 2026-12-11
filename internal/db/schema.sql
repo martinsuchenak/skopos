@@ -917,6 +917,56 @@ CREATE TABLE IF NOT EXISTS watch_periods (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_periods_ws ON watch_periods(workspace_id, from_ms);
 
+-- Preferences (internal/prefs): what a person's corrections say about how
+-- agents should work, distilled from their captured prompts and gate
+-- decisions by a distil run, and confirmed by a person before any agent
+-- reads them. A row is a candidate; preference_updates hold what people
+-- decided (the newest is its state; a confirm may set the scope and text
+-- that apply). Append-only.
+CREATE TABLE IF NOT EXISTS preferences (
+    id             TEXT PRIMARY KEY,
+    person         TEXT NOT NULL,
+    workspace_id   TEXT NOT NULL,              -- where its evidence was found
+    run_id         TEXT NOT NULL DEFAULT '',
+    scope          TEXT NOT NULL,              -- personal | workspace:<id> | group:<id>
+    kind           TEXT NOT NULL,
+    text           TEXT NOT NULL,
+    evidence       TEXT NOT NULL DEFAULT '[]',
+    same_as        TEXT NOT NULL DEFAULT '',
+    conflicts_with TEXT NOT NULL DEFAULT '',
+    created_ms     INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_preferences_person ON preferences(person, created_ms);
+CREATE INDEX IF NOT EXISTS idx_preferences_ws ON preferences(workspace_id, created_ms);
+
+CREATE TABLE IF NOT EXISTS preference_updates (
+    id            TEXT PRIMARY KEY,
+    preference_id TEXT NOT NULL REFERENCES preferences(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('confirmed', 'dismissed', 'retired')),
+    scope         TEXT NOT NULL DEFAULT '',
+    text          TEXT NOT NULL DEFAULT '',
+    actor         TEXT NOT NULL,
+    via           TEXT NOT NULL DEFAULT '',
+    note          TEXT NOT NULL DEFAULT '',
+    created_ms    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_preference_updates ON preference_updates(preference_id, created_ms);
+
+-- distil_runs: a person's distil in a workspace, carried by a hidden item
+-- (inbox_items.kind = 'distil'): the captures it reads (from..to), and
+-- what the server left out of its answer (notes).
+CREATE TABLE IF NOT EXISTS distil_runs (
+    item_id      TEXT PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL,
+    person       TEXT NOT NULL,
+    from_ms      INTEGER NOT NULL,
+    to_ms        INTEGER NOT NULL,
+    run_id       TEXT NOT NULL DEFAULT '',
+    notes        TEXT NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_distil_runs ON distil_runs(workspace_id, person, from_ms);
+
 CREATE TABLE IF NOT EXISTS watch_digests (
     workspace_id TEXT    PRIMARY KEY,
     sent_ms      INTEGER NOT NULL

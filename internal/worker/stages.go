@@ -166,7 +166,8 @@ func (w *Worker) stagePlan(ctx context.Context, run *Run, log *slog.Logger) erro
 		"SkillIndex":   skillIndex(skills), "Requested": tagHints(skills, item.Tags),
 		"ImplCommands": w.stageCommands(run.WorkspaceID, "implement", "", implTools), "Checks": repo.Checks,
 		"Focus": focus, "Seed": seedSteps,
-		"Skopos": w.skoposPrompt(ctx, run, account, repo.DefaultBranch, branch, "plan", "", nil, ""),
+		"Skopos":      w.skoposPrompt(ctx, run, account, repo.DefaultBranch, branch, "plan", "", nil, ""),
+		"Preferences": prefsText(run),
 	})
 	if err != nil {
 		return err
@@ -594,7 +595,8 @@ func (w *Worker) stageImplement(ctx context.Context, run *Run, log *slog.Logger)
 			"Resumed":       len(resumed) > 0, "Leftover": leftover,
 			"Instructions": instructions, "Skills": skillBodies,
 			"Commands": w.stageCommands(run.WorkspaceID, "implement", run.Runner, implTools), "Checks": repo.Checks,
-			"Skopos": w.skoposPrompt(ctx, run, account, repo.DefaultBranch, branch, "implement", item.PlanID, steps, ""),
+			"Skopos":      w.skoposPrompt(ctx, run, account, repo.DefaultBranch, branch, "implement", item.PlanID, steps, ""),
+			"Preferences": prefsText(run),
 		})
 		if err != nil {
 			return err
@@ -1173,7 +1175,8 @@ func (w *Worker) review(ctx context.Context, run *Run, log *slog.Logger, br *bra
 		"Instructions": instructions, "Skills": skillBodies, "Focus": focus,
 		"Decisions": decisions, "SecondOpinion": second, "HandoverBase": handoverBase,
 		"Checks": checks, "ChecksFailed": len(failedChecks(checks)) > 0, "ChecksConfigured": len(repo.Checks) > 0,
-		"Skopos": w.skoposPrompt(ctx, run, account, repo.DefaultBranch, run.Branch, phase, "", nil, headSHA(ctx, wt)),
+		"Skopos":      w.skoposPrompt(ctx, run, account, repo.DefaultBranch, run.Branch, phase, "", nil, headSHA(ctx, wt)),
+		"Preferences": prefsText(run),
 	}
 	tmpl, schema, timeout := "review.md", reviewSchema, w.planTimeout(run.WorkspaceID)
 	if qa {

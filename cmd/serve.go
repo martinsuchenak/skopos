@@ -44,6 +44,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/pipeline"
 	"github.com/martinsuchenak/skopos/internal/plans"
 	"github.com/martinsuchenak/skopos/internal/policy"
+	"github.com/martinsuchenak/skopos/internal/prefs"
 	"github.com/martinsuchenak/skopos/internal/qa"
 	"github.com/martinsuchenak/skopos/internal/rest"
 	"github.com/martinsuchenak/skopos/internal/runs"
@@ -932,6 +933,15 @@ func serveCmd() *cli.Command {
 			routes.RegisterScheduleRoutes(apiMux, schedules.NewHandler(schedulesService, authn))
 			routes.RegisterWatchRoutes(apiMux, watch.NewHandler(watchService))
 			routes.RegisterCaptureRoutes(apiMux, captures.NewHandler(captures.NewService(sqlDB)))
+			// Preferences: distilled from a person's captures by a distil
+			// run, confirmed by people, handed to agents (internal/prefs).
+			prefsService := prefs.NewService(sqlDB, pipelineStorage, runsService, pipelineService)
+			prefsService.SetAuditRecorder(auditService)
+			prefsService.SetOwner(cmd.GetString("owner"))
+			runsService.SetDistilRecorder(prefsService)
+			runsService.SetPreferencesSource(prefsService.RunPreferences)
+			prefsService.Start(ctx)
+			routes.RegisterPrefsRoutes(apiMux, prefs.NewHandler(prefsService))
 			fleetService := fleetfile.NewService(apiKeysService, workspacesService, pipelineService, configService)
 			fleetService.SetAuditSink(auditService)
 			routes.RegisterConfigRoutes(apiMux, wsconfig.NewHandler(configService, authn), fleetfile.NewHandler(fleetService, authn), secretbox.NewHandler(keyRotator, authn))
@@ -956,6 +966,7 @@ func serveCmd() *cli.Command {
 			}
 			mcp.SetPipelineReader(pipelineService)
 			mcp.SetWatchReader(watchService)
+			mcp.SetPrefsReader(prefsService)
 			mcpHandler := mcp.NewMCPHandler(statusService, blackboardService, plansService, inboxService, codeIndexService, workspacesService)
 			mcpHandler = rest.BodyLimit(noBrowserOrigin(mcpHandler))
 			mcpHandler = authn.Middleware(mcpHandler)

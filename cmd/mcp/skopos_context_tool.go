@@ -52,6 +52,9 @@ func buildSnapshot(
 	branch, workspace, sessionID string,
 ) map[string]any {
 	snapshot := map[string]any{"branch": branch}
+	if section := preferencesSection(ctx, workspace); section != nil {
+		snapshot["preferences"] = section
+	}
 
 	// --- blackboard (memory) ---
 	bundle, err := bbSvc.Bundle(ctx, workspace, branch, sessionID)

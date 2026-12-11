@@ -74,8 +74,11 @@ var toolNeeds = map[string][]need{
 	// The watch tools answer only a watch run (runWatchTools), about its
 	// own item; a run's preset holds neither area, so toolAllowed lets a
 	// watch run through by its stage.
-	"watch_record":       {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
-	"watch_item_record":  {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	"watch_record":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	"watch_item_record": {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
+	// A distil run reads a person's captures through it; only a distil
+	// run's token passes (toolAllowed, by its stage).
+	"distil_record":      {{auth.AreaStatus, false}, {auth.AreaInbox, false}},
 	"watch_run_log":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"watch_history":      {{auth.AreaInbox, false}, {auth.AreaRuns, false}},
 	"workspace_pipeline": {{auth.AreaWorkspaces, false}},
@@ -106,6 +109,9 @@ func toolAllowed(ctx context.Context, tool string) bool {
 		return true
 	}
 	if p.Run != nil && p.Run.Stage == "watch" && runWatchTools[tool] {
+		return true
+	}
+	if p.Run != nil && p.Run.Stage == "distil" && tool == "distil_record" {
 		return true
 	}
 	if p.Run != nil && !runTools[tool] && (p.Run.Stage != "implement" || !runImplementTools[tool]) {

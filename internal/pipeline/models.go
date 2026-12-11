@@ -66,7 +66,10 @@ type Settings struct {
 //     signed off" (closed unmerged, still open at 30 days, commits added
 //     after sign-off) — only with close;
 //   - period: once a week over every item the workspace closed in the
-//     week before (Mondays, UTC).
+//     week before (Mondays, UTC);
+//   - distil: once a week per person, their captured prompts and gate
+//     decisions in the workspace into candidate preferences
+//     (internal/prefs).
 const (
 	WatchOff   = "off"
 	WatchClose = "close"
@@ -76,7 +79,7 @@ const (
 )
 
 // watchParts is the order a mode's parts are written in.
-var watchParts = []string{"close", "outcome", "period"}
+var watchParts = []string{"close", "outcome", "period", "distil"}
 
 // DefaultWatchBudgetUSD is what a workspace's automatic watches may cost a
 // day when the setting names no budget.
@@ -127,6 +130,9 @@ func (w *WatchSettings) OnOutcome() bool { return w.has("outcome") }
 // OnPeriod reports whether a weekly watch runs over the workspace's closed
 // items.
 func (w *WatchSettings) OnPeriod() bool { return w.has("period") }
+
+// OnDistil reports whether a weekly distil runs per person.
+func (w *WatchSettings) OnDistil() bool { return w.has("distil") }
 
 // Empty reports whether the document sets nothing.
 func (st Settings) Empty() bool {

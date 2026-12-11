@@ -577,10 +577,73 @@ pull request. A proposal changes nothing until you accept it.
   Decisions are audited (`watch.accept`, `watch.dismiss`), as are watches
   run by hand (`watch.run`) and skipped (`watch.skipped`).
 - **Settings.** The `watch` object of the pipeline settings: `mode` (`off`,
-  or a comma list of `close`, `outcome` and `period`; `outcome` implies
-  `close`), `runner`, `budget_usd`. A workspace's setting replaces its
-  group's as a whole. An item is not deleted by the cleanup while a watch
-  of it is queued or running.
+  or a comma list of `close`, `outcome`, `period` and `distil`; `outcome`
+  implies `close`), `runner`, `budget_usd`. A workspace's setting replaces
+  its group's as a whole. An item is not deleted by the cleanup while a
+  watch of it is queued or running.
+
+#### Preferences (distilled from your corrections)
+
+A **preference** is a short statement of how a person, a workspace or a
+group wants agents to work ("keep HTTP handlers thin; logic goes in the
+service"). A **distil** run reads one person's captured prompts in a
+workspace ([capturing your corrections](guides/remote.md#capturing-your-corrections))
+and their gate decisions there (plans approved or sent back, retries,
+waived findings, answers) and proposes candidates. A candidate does
+nothing until a person confirms it.
+
+- **What a candidate holds.** Its text, a kind (practice, style, process,
+  tooling, do-not), the scope it is proposed for (`personal`, the
+  workspace, or a group holding the workspace) and its evidence: the
+  captures and decisions it rests on (`capture:<id>`, `decision:<id>`).
+  The server keeps only candidates whose evidence is that person's own,
+  from the period read; a candidate that repeats an existing one by its
+  text is not recorded twice. It refuses text that would act as a grant: an
+  address, a tool permission, a credential, or a request to allow a tool,
+  command, host or credential. Those are config changes, not preferences.
+- **When it runs.**
+  - **Weekly:** with `distil` in the watcher's mode (the "Distil
+    preferences weekly" box in Settings → Options, or `--watch
+    close,distil`), on Mondays from 07:00 UTC, per person and workspace
+    with at least five captures since their last distil there. It reads
+    from the end of that person's last distil, at most 30 days back. It
+    shares the watcher's runner, its daily budget and its one-at-a-time
+    rule.
+  - **By hand:** **Distil my captures now** in the Preferences view, or
+    `POST /api/preferences/distil` with `workspace_id`, distils the
+    caller's own captures there. The mode and the budget do not apply.
+
+  A distil is carried by a hidden item, like the weekly watch, and runs
+  with the `review` profile in an empty folder. It reads through its own
+  MCP tool, `distil_record`, which answers only a distil run.
+- **Who decides.** In the dashboard's **Preferences** view (state filter,
+  edit the text, pick the scope, Confirm, Dismiss, Retire), or through the
+  API:
+  - a personal preference is confirmed, dismissed or retired by its own
+    person only, and only they (and root) see it;
+  - one for the workspace, by an approver of the workspace;
+  - one for a group, by an approver of every workspace in the group.
+
+  Its person may dismiss or retire one of any scope. Decisions are audited
+  (`preference.confirm`, `preference.dismiss`, `preference.retire`), as is
+  a distil (`preference.distil`).
+- **Where it applies.** Confirmed preferences go to agents as guidance,
+  never as permissions:
+  - **pipeline runs:** a run's agent gets the workspace's and its groups'
+    preferences, and the personal ones of the person the item was made
+    for (the creating key's person, or a delegate key's
+    `X-Skopos-On-Behalf-Of`). They come with the claim and go in the plan,
+    implement, review and QA prompts, at most 8 KB. The run records which
+    it got (`runs.preferences_rev`). A worker older than this release
+    gets none, and stays healthy;
+  - **hands-on sessions:** `skopos_context` includes them for the
+    calling key's person in the workspace given.
+
+  `GET /api/preferences/applying?workspace_id=` shows what applies to
+  your own work there.
+- **API.** `GET /api/preferences?workspace_id=&person=&state=`, `POST
+  /api/preferences/{id}/confirm` (`scope`, `text`, `note`), `…/dismiss`,
+  `…/retire` (`note`), `POST /api/preferences/distil`.
 
 #### Review findings
 

@@ -96,7 +96,7 @@ and do not block on them.
 {{range .Waived}}
 - {{.Text}}{{if .WaiveNote}} (the approver: {{.WaiveNote}}){{end}}
 {{end}}{{end}}
-{{with .Skopos}}{{template "skopos" .}}{{end}}{{if .Checks}}# The worker's checks on this commit
+{{with .Preferences}}{{template "preferences" .}}{{end}}{{with .Skopos}}{{template "skopos" .}}{{end}}{{if .Checks}}# The worker's checks on this commit
 
 {{range .Checks}}- `{{.Name}}`: {{if .Passed}}passed{{else}}FAILED{{end}}
 {{end}}

@@ -67,7 +67,7 @@ func (c *Cleaner) deleteItemBatch(ctx context.Context, cutoff, now time.Time) (i
 		  AND NOT (i.status = 'done' AND COALESCE(i.status_since_ms, 0) > ?
 		       AND NOT EXISTS (SELECT 1 FROM item_outcomes o WHERE o.item_id = i.id)
 		       AND EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage = 'implement' AND r.status = 'succeeded' AND r.pr_url != ''))
-		  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage = 'watch'
+		  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.item_id = i.id AND r.stage IN ('watch', 'distil')
 		       AND r.status IN ('queued', 'claimed', 'running', 'paused'))
 		LIMIT ?`,
 		cutoff.UnixMilli(), dbtime.Format(cutoff), now.Add(-outcomeHold).UnixMilli(), itemBatch)

@@ -3098,6 +3098,138 @@ paths:
                   proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
         "401": { description: Unauthorized }
 
+  /api/preferences:
+    get:
+      summary: List preferences
+      description: "Preferences distilled from people's captured prompts and gate decisions. Listed for their person (every state), root, and approvers of the scope a preference applies to. Run tokens and worker keys are refused. `groups` gives, per workspace of a listed candidate, the groups holding it: the scopes a confirm may choose."
+      operationId: listPreferences
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, schema: { type: string } }
+        - { name: person, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string, enum: [candidate, confirmed, dismissed, retired] } }
+      responses:
+        "200":
+          description: The preferences, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  preferences: { type: array, items: { $ref: "#/components/schemas/Preference" } }
+                  groups: { type: object, additionalProperties: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } } } }
+        "400": { description: Unknown state }
+        "401": { description: Unauthorized }
+        "403": { description: A run token or a worker key }
+  /api/preferences/applying:
+    get:
+      summary: What applies to the caller's work in a workspace
+      description: "The confirmed preferences agents working for the caller's person are handed: the workspace's, its groups', then the person's own."
+      operationId: applyingPreferences
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: What applies
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  person: { type: string }
+                  preferences: { type: array, items: { type: object, properties: { id: { type: string }, scope: { type: string }, kind: { type: string }, text: { type: string } } } }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope, a key with no person, a run token or a worker key }
+  /api/preferences/distil:
+    post:
+      summary: Distil the caller's own captures in a workspace now
+      description: "Queues a distil run over the caller's captured prompts and gate decisions in the workspace since their last distil there (at most 30 days back), carried by a hidden item. The watch mode and the day's budget do not apply. Audited as preference.distil."
+      operationId: distilPreferences
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace_id]
+              properties:
+                workspace_id: { type: string }
+      responses:
+        "201":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_id: { type: string }
+                  runner: { type: string }
+        "400": { description: No captures since the last distil, or no runner }
+        "401": { description: Unauthorized }
+        "403": { description: Out of scope, a key with no person, a run token or a worker key }
+        "409": { description: A distil from this point is running or ran }
+  /api/preferences/{id}/confirm:
+    post:
+      summary: Confirm a candidate preference
+      description: "A personal preference is confirmed by its own person; one for a workspace by an approver of it; one for a group by an approver of every workspace in it. The scope may be personal, the candidate's workspace or a group holding it; the text may be edited and is checked again (guidance only: no tool, command, host, address or credential). Audited as preference.confirm."
+      operationId: confirmPreference
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scope: { type: string, description: "personal, workspace:<id> or group:<id>; empty = the candidate's" }
+                text: { type: string, description: Empty = the candidate's }
+                note: { type: string }
+      responses:
+        "200": { description: Confirmed, content: { application/json: { schema: { $ref: "#/components/schemas/Preference" } } } }
+        "400": { description: A scope or text that cannot be a preference }
+        "401": { description: Unauthorized }
+        "403": { description: Not allowed to decide that scope }
+        "404": { description: Not found }
+        "409": { description: Not a candidate any more }
+  /api/preferences/{id}/dismiss:
+    post:
+      summary: Dismiss a candidate preference
+      description: "Its person, or whoever may decide its scope. Audited as preference.dismiss."
+      operationId: dismissPreference
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Dismissed, content: { application/json: { schema: { $ref: "#/components/schemas/Preference" } } } }
+        "401": { description: Unauthorized }
+        "403": { description: Not allowed }
+        "404": { description: Not found }
+        "409": { description: Not a candidate any more }
+  /api/preferences/{id}/retire:
+    post:
+      summary: Retire a confirmed preference
+      description: "It stops applying from the next run. Its person, or whoever may decide its scope. Audited as preference.retire."
+      operationId: retirePreference
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Retired, content: { application/json: { schema: { $ref: "#/components/schemas/Preference" } } } }
+        "401": { description: Unauthorized }
+        "403": { description: Not allowed }
+        "404": { description: Not found }
+        "409": { description: Not confirmed }
   /api/watch/period:
     post:
       summary: Watch the items a workspace closed in the last seven days (approver)
@@ -5184,6 +5316,31 @@ components:
         text: { type: string }
         evidence: { type: array, items: { type: string } }
         created_at: { type: string, format: date-time }
+    Preference:
+      type: object
+      properties:
+        id: { type: string }
+        person: { type: string }
+        workspace_id: { type: string, description: Where its evidence came from }
+        run_id: { type: string, description: The distil run that proposed it }
+        scope: { type: string, description: "personal, workspace:<id> or group:<id> (a confirm's choice once confirmed)" }
+        kind: { type: string, enum: [practice, style, process, tooling, do-not] }
+        text: { type: string }
+        evidence: { type: array, items: { type: string }, description: "capture:<id> and decision:<id> (an audit entry)" }
+        same_as: { type: string }
+        conflicts_with: { type: string }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [candidate, confirmed, dismissed, retired] }
+        decision:
+          type: object
+          properties:
+            kind: { type: string }
+            scope: { type: string }
+            text: { type: string }
+            actor: { type: string }
+            via: { type: string }
+            note: { type: string }
+            created_at: { type: string, format: date-time }
     WatchProposal:
       type: object
       properties:

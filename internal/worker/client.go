@@ -168,7 +168,7 @@ func (c *Client) Claim(ctx context.Context, workerID string, runners, workspaces
 	// What this release can take from a claim answer (the run's MCP
 	// servers): a server gives a worker that does not say so none of the
 	// runs that need it.
-	req["features"] = []string{FeatureRunMCP, FeatureRunBrief}
+	req["features"] = []string{FeatureRunMCP, FeatureRunBrief, FeatureRunPreferences}
 	c.mu.Lock()
 	req["server_commands"] = c.serverCommands
 	if c.heldFleet != "" {
@@ -798,8 +798,26 @@ type Run struct {
 	Focus   string `json:"focus"`
 	// Brief: the brief the server holds for Focus (the claim answer only);
 	// nil = the repository's file applies.
-	Brief     *RunBrief `json:"brief,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Brief *RunBrief `json:"brief,omitempty"`
+	// Preferences: the confirmed preferences that apply to the run's work
+	// (the claim answer only); nil = none.
+	Preferences *RunPreferences `json:"preferences,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
+}
+
+// RunPreferences is runs.RunPreferences: rendered guidance, already bounded.
+type RunPreferences struct {
+	Text  string `json:"text"`
+	Count int    `json:"count"`
+	Rev   string `json:"rev"`
+}
+
+// prefsText is what a prompt shows of a run's preferences ("" = none).
+func prefsText(run *Run) string {
+	if run == nil || run.Preferences == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.Preferences.Text)
 }
 
 type Item struct {
@@ -874,6 +892,10 @@ const FeatureRunMCP = "run_mcp"
 // FeatureRunBrief: this worker takes a run's focus brief from the claim
 // answer when the server holds one.
 const FeatureRunBrief = "run_brief"
+
+// FeatureRunPreferences: this release puts a run's preferences in its
+// agent's prompt.
+const FeatureRunPreferences = "run_preferences"
 
 // RunBrief is a focus brief the server holds for the run's member
 // (internal/pipeline): it is used in place of the repository's file.

@@ -95,6 +95,7 @@ type Service struct {
 	// runBrief / briefsHeld: the focus briefs the server holds
 	// (internal/pipeline), for the claim answer.
 	runBrief   func(ctx context.Context, workspaceID, focus string) (*RunBrief, error)
+	runPrefs   func(ctx context.Context, workspaceID, itemID string) (*RunPreferences, error)
 	briefsHeld func(ctx context.Context, workspaceID string) bool
 }
 
@@ -119,6 +120,12 @@ func (s *Service) SetFleetRev(fn func(ctx context.Context) string) { s.fleetRev 
 // says whether the server holds a workspace's MCP servers at all.
 func (s *Service) SetMCPSource(run func(ctx context.Context, workspaceID string, serverCommands bool) (*RunMCP, error), managed func(ctx context.Context, workspaceID string) bool) {
 	s.runMCP, s.mcpManaged = run, managed
+}
+
+// SetPreferencesSource wires the confirmed preferences a run's agent is
+// handed (internal/prefs): nil = none apply.
+func (s *Service) SetPreferencesSource(fn func(ctx context.Context, workspaceID, itemID string) (*RunPreferences, error)) {
+	s.runPrefs = fn
 }
 
 // SetBriefSource wires the briefs held on the server: run resolves the one
@@ -258,7 +265,7 @@ func (s *Service) Queue(ctx context.Context, in QueueInput) (*Run, error) {
 			return nil, fmt.Errorf("%w: a second opinion needs a runner and the head it reviews", ErrInvalidInput)
 		}
 		in.Single = true
-	case StageWatch:
+	case StageWatch, StageDistil:
 		// Advisory and explicit like a second opinion: the runner comes
 		// from the watcher's settings, never routed or grouped.
 		if strings.TrimSpace(in.Runner) == "" {
@@ -675,6 +682,20 @@ func (s *Service) ClaimNext(ctx context.Context, in ClaimInput) (*Run, error) {
 		}
 		run.Brief = brief
 	}
+	// The preferences that apply, for a worker that puts them in the
+	// prompt; the run records which (preferences_rev). Unreadable ones are
+	// left out: they are guidance, and the run goes on without them.
+	if s.runPrefs != nil && !Advisory(run.Stage) && slices.Contains(in.Features, FeatureRunPreferences) {
+		rp, err := s.runPrefs(context.WithoutCancel(ctx), run.WorkspaceID, run.ItemID)
+		if err != nil {
+			slog.Warn("runs: the run's preferences could not be read; it runs without them", "run", run.ID, "err", err)
+		} else if rp != nil {
+			run.Preferences = rp
+			if err := s.storage.SetPreferencesRev(context.WithoutCancel(ctx), run.ID, run.Attempt, rp.Rev); err != nil {
+				slog.Warn("runs: recording the run's preferences failed", "run", run.ID, "err", err)
+			}
+		}
+	}
 	// The claim has committed: what follows must not depend on the worker
 	// still waiting for the response (a client timeout used to leave the item
 	// approved while its run sat claimed).
@@ -928,7 +949,7 @@ func (s *Service) retry(ctx context.Context, id string, in ReportInput, leaseTok
 func (s *Service) chain(ctx context.Context, run *Run, in ReportInput) {
 	// A watch's result was recorded with the report; it never moves the
 	// item.
-	if run.Stage == StageWatch {
+	if run.Stage == StageWatch || run.Stage == StageDistil {
 		return
 	}
 	// A second opinion only adds a section; it never moves the item.
@@ -1103,7 +1124,7 @@ func (s *Service) ResumeItem(ctx context.Context, itemID, planRevID, baseSHA str
 		return err
 	}
 	for i := range runs {
-		if runs[i].Stage == StageSecondOpinion || runs[i].Stage == StageWatch { // advisory: resumes on its own, never with an amendment
+		if Advisory(runs[i].Stage) { // advisory: resumes on its own, never with an amendment
 			continue
 		}
 		_ = s.storage.Resume(ctx, runs[i].ID, runs[i].WorkerID, s.lease, strings.TrimSpace(planRevID), strings.TrimSpace(baseSHA), s.now().UTC())

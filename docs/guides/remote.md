@@ -147,8 +147,9 @@ the index is unreachable in the active mode.
 When you steer an agent by hand ("no, not like that", "always run the
 checks first"), the correction usually ends with the session. With capture
 on, the prompt hook sends every prompt you type to the server, with the
-end of the agent's message it answered. These captures are the record a
-later step distils into preferences you confirm; nothing acts on them yet.
+end of the agent's message it answered. A distil run reads them and
+proposes preferences, which you confirm on the dashboard's Preferences
+page before any agent is handed them ([preferences](../configuration.md#preferences-distilled-from-your-corrections)).
 
 Capture is off until you switch it on, per machine:
 

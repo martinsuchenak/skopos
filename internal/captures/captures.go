@@ -87,6 +87,11 @@ type Service struct {
 
 func NewService(db *sql.DB) *Service { return &Service{db: db, now: time.Now} }
 
+// PersonOf is who the caller is as a person (its key's person, root's
+// owner), or ErrNoPerson for a run, a worker key, an internal caller or a
+// key that names none. Preferences use the same rule.
+func PersonOf(p *auth.Principal) (string, error) { return personOf(p) }
+
 // personOf is who the caller is, or ErrNoPerson.
 func personOf(p *auth.Principal) (string, error) {
 	switch {

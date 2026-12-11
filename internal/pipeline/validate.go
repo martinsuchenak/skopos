@@ -261,7 +261,7 @@ func watchMode(in string) (string, error) {
 			continue
 		}
 		if !slices.Contains(watchParts, p) {
-			return "", fmt.Errorf("%w: watch.mode is off or a list of close, outcome and period, not %q", ErrInvalidInput, in)
+			return "", fmt.Errorf("%w: watch.mode is off or a list of close, outcome, period and distil, not %q", ErrInvalidInput, in)
 		}
 		seen[p] = true
 	}

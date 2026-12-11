@@ -200,7 +200,10 @@ type AuditEntry = { id: string; action: string; actor: string; via?: string; not
 type InboxForm = { id: string; title: string; tags: string; workspace: string; agents: string; branch: string; ref: string; needs: string; auto: boolean; template: string; wsLocked: boolean; branchLocked: boolean };
 
 const UI_AUTHOR = 'ui';
-type View = 'sessions' | 'blackboard' | 'plans' | 'inbox' | 'index' | 'keys' | 'workspaces' | 'workers' | 'webhooks' | 'watcher';
+type View = 'sessions' | 'blackboard' | 'plans' | 'inbox' | 'index' | 'keys' | 'workspaces' | 'workers' | 'webhooks' | 'watcher' | 'prefs';
+// A preference distilled from a person's captures (GET /api/preferences).
+type Pref = { id: string; person: string; workspace_id: string; scope: string; kind: string; text: string; evidence: string[]; same_as: string; conflicts_with: string; created_at: string; state: string; decision?: { kind: string; actor: string; note: string; created_at: string } };
+type PrefGroup = { id: string; name: string };
 // Webhook subscriptions (internal/integrations; /api/webhooks).
 type Webhook = { id: string; name: string; url: string; workspaces: string[]; groups: string[]; types: string[]; enabled: boolean; disabled_reason?: string; failing_since?: string; created_by: string; created_at: string; updated_at: string };
 type WebhookAttempt = { at: string; code?: number; error?: string; duration_ms: number };
@@ -381,6 +384,8 @@ const appState = () => ({
   watcher: { ws: '', state: 'open', loading: false, proposals: [] as WatchProposal[], stats: null as WatchStats | null, months: [] as WatchMonth[] },
   watchNotes: {} as Record<string, string>,
   watchBusy: false,
+  // The Preferences view: candidates to confirm, and what applies.
+  prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, edits: {} as Record<string, { text: string; scope: string; note: string }> },
   // What each finished run says it did, by run id (GET /api/runs/{id}'s
   // observed.work: read once per run state, never with the run list).
   previewWork: {} as Record<string, WorkEntry[]>,
@@ -483,7 +488,7 @@ const appState = () => ({
   // re-evaluates when a dialog reopens for different data (CSP build)
   formNonce: 0,
   showGroupModal: false,
-  pipe: { open: false, kind: 'workspace', id: '', label: '', saving: false, readOnly: false, rev: 0, rows: [] as PipeRow[], agentsDefault: '', agentsInherited: '', agentsInheritedFrom: '', secondOpinion: '', secondInherited: '', needs: { plan: false, implement: false, review: false, qa: false } as Record<string, boolean>, needsInherited: '', watchMode: '', watchRunner: '', watchBudget: '', watchInherited: '', codeIndex: false, codeIndexWas: false, indexableBy: [] as string[], notes: [] as { key: string; tone: string; text: string }[], runnerOptions: [] as string[], policyBound: false, tab: 'stages', editing: '', was: '' },
+  pipe: { open: false, kind: 'workspace', id: '', label: '', saving: false, readOnly: false, rev: 0, rows: [] as PipeRow[], agentsDefault: '', agentsInherited: '', agentsInheritedFrom: '', secondOpinion: '', secondInherited: '', needs: { plan: false, implement: false, review: false, qa: false } as Record<string, boolean>, needsInherited: '', watchMode: '', watchDistil: false, watchRunner: '', watchBudget: '', watchInherited: '', codeIndex: false, codeIndexWas: false, indexableBy: [] as string[], notes: [] as { key: string; tone: string; text: string }[], runnerOptions: [] as string[], policyBound: false, tab: 'stages', editing: '', was: '' },
   // MCP servers for runs (Workspaces view, admins): the definitions, and
   // the dialog that edits one and sets its secrets.
   mcpDefs: [] as MCPServerDef[],
@@ -772,7 +777,7 @@ const appState = () => ({
 
   // ---- page chrome ----
   viewTitle(): string {
-    return ({ sessions: 'Sessions', blackboard: 'Blackboard', plans: 'Plans', inbox: 'Inbox', index: 'Code index', keys: 'API keys', workspaces: 'Workspaces', workers: 'Workers', webhooks: 'Webhooks', watcher: 'Watcher' } as Record<string, string>)[this.activeView] ?? '';
+    return ({ sessions: 'Sessions', blackboard: 'Blackboard', plans: 'Plans', inbox: 'Inbox', index: 'Code index', keys: 'API keys', workspaces: 'Workspaces', workers: 'Workers', webhooks: 'Webhooks', watcher: 'Watcher', prefs: 'Preferences' } as Record<string, string>)[this.activeView] ?? '';
   },
   // Phone navigation drawer: focus moves in on open, Escape closes and
   // returns focus to the menu button. Closed, the drawer is invisible to
@@ -898,6 +903,7 @@ const appState = () => ({
     if (v === 'workers') this.fetchWorkers();
     if (v === 'webhooks') { this.fetchWebhooks(); if (this.whoamiIsRoot()) this.fetchGroups(); }
     if (v === 'watcher') this.fetchWatcher();
+    if (v === 'prefs') this.fetchPrefs();
   },
   whoamiIsRoot(): boolean { return !!this.whoami && this.whoami.root; },
   setWorkspace(ws: string) {
@@ -1072,6 +1078,7 @@ const appState = () => ({
     else if (this.activeView === 'workers') await this.fetchWorkers();
     else if (this.activeView === 'webhooks') { await this.fetchWebhooks(); if (this.whoamiIsRoot()) await this.fetchGroups(); }
     else if (this.activeView === 'watcher') await this.fetchWatcher();
+    else if (this.activeView === 'prefs') await this.fetchPrefs();
   },
   async selectSession(id: string) {
     this.selectedSessionId = id; localStorage.setItem('skopos:session', id);
@@ -1694,6 +1701,74 @@ const appState = () => ({
       if (st === state) count++;
     }
     return count;
+  },
+  // Preferences: the picked workspace, else every one the key reads.
+  setPrefsState(st: string) { this.prefs.state = st; this.fetchPrefs(); },
+  async fetchPrefs() {
+    const ws = this.activeWorkspace;
+    this.prefs.loading = true;
+    try {
+      const q = new URLSearchParams();
+      if (ws) q.set('workspace_id', ws);
+      if (this.prefs.state) q.set('state', this.prefs.state);
+      const res = await this.authFetch('/api/preferences?' + q.toString());
+      if (ws !== this.activeWorkspace) return;
+      if (!res.ok) { this.prefs.list = []; return; }
+      const out = (await res.json()) as { preferences: Pref[]; groups: Record<string, PrefGroup[]> };
+      this.prefs.list = out.preferences ?? [];
+      this.prefs.groups = out.groups ?? {};
+    } finally { this.prefs.loading = false; }
+  },
+  prefEdit(p: Pref): { text: string; scope: string; note: string } {
+    return this.prefs.edits[p.id] || { text: p.text, scope: p.scope, note: '' };
+  },
+  setPrefEdit(p: Pref, field: string, value: string) {
+    this.prefs.edits = { ...this.prefs.edits, [p.id]: { ...this.prefEdit(p), [field]: value } };
+  },
+  // The scopes a candidate may be confirmed for: its person, its
+  // workspace, a group holding that workspace.
+  prefScopes(p: Pref): { value: string; label: string }[] {
+    const out = [{ value: 'personal', label: 'Just ' + p.person }, { value: 'workspace:' + p.workspace_id, label: 'Workspace ' + this.compactWorkspace(p.workspace_id) }];
+    for (const g of this.prefs.groups[p.workspace_id] || []) out.push({ value: 'group:' + g.id, label: 'Group ' + (g.name || g.id) });
+    return out;
+  },
+  prefScopeText(p: Pref): string {
+    if (p.scope === 'personal') return 'personal';
+    if (p.scope.startsWith('workspace:')) return 'workspace';
+    const g = (this.prefs.groups[p.workspace_id] || []).find((x: PrefGroup) => 'group:' + x.id === p.scope);
+    return 'group ' + (g ? g.name : p.scope.slice(6, 14));
+  },
+  prefDecisionText(p: Pref): string {
+    if (!p.decision) return '';
+    return p.decision.kind + ' by ' + p.decision.actor + ' ' + this.timeWhen(p.decision.created_at) + (p.decision.note ? ': ' + p.decision.note : '');
+  },
+  async decidePref(p: Pref, kind: string) {
+    if (this.prefs.busy) return;
+    this.prefs.busy = true;
+    try {
+      const e = this.prefEdit(p);
+      const body: Record<string, string> = { note: e.note.trim() };
+      if (kind === 'confirm') { body.scope = e.scope; if (e.text.trim() !== p.text) body.text = e.text.trim(); }
+      const res = await this.authFetch('/api/preferences/' + encodeURIComponent(p.id) + '/' + kind, { method: 'POST', body: JSON.stringify(body) });
+      if (!await this.handleBad(res, 'Preference not ' + (kind === 'confirm' ? 'confirmed' : kind === 'dismiss' ? 'dismissed' : 'retired'))) return;
+      const edits = { ...this.prefs.edits };
+      delete edits[p.id];
+      this.prefs.edits = edits;
+      this.notify(kind === 'confirm' ? 'Confirmed: agents get it from their next run' : (kind === 'dismiss' ? 'Dismissed' : 'Retired'), 'success');
+      await this.fetchPrefs();
+    } finally { this.prefs.busy = false; }
+  },
+  // The caller's own captures in the picked workspace, distilled now.
+  async distilNow() {
+    const ws = this.activeWorkspace;
+    if (!ws || this.prefs.busy) return;
+    this.prefs.busy = true;
+    try {
+      const res = await this.authFetch('/api/preferences/distil', { method: 'POST', body: JSON.stringify({ workspace_id: ws }) });
+      if (!await this.handleBad(res, 'Distil not queued')) return;
+      const out = (await res.json()) as { runner: string };
+      this.notify('Distil queued on ' + out.runner + '; candidates show here when it finishes', 'success');
+    } finally { this.prefs.busy = false; }
   },
   money(v: number): string { return '$' + (v || 0).toFixed(2); },
   openWatchItem(id: string) {
@@ -3606,7 +3681,11 @@ const appState = () => ({
     const needsFromGroup = kind === 'workspace' && v.needs_stages_source && v.needs_stages_source !== 'workspace';
     this.pipe.needsInherited = needsFromGroup ? (v.effective_needs_stages || []).join(', ') + ' (group ' + (v.needs_stages_source || '').replace('group:', '') + ')' : '';
     const w = v.own.watch;
-    this.pipe.watchMode = w ? (w.mode || 'off') : '';
+    // distil rides in the same mode list; the form shows it as its own box.
+    const modeParts = w ? (w.mode || 'off').split(',') : [];
+    this.pipe.watchDistil = modeParts.includes('distil');
+    const watchParts = modeParts.filter((m: string) => m !== 'distil' && m !== 'off');
+    this.pipe.watchMode = w ? (watchParts.length ? watchParts.join(',') : 'off') : '';
     this.pipe.watchRunner = w && w.runner ? w.runner : '';
     this.pipe.watchBudget = w && w.budget_usd ? String(w.budget_usd) : '';
     const watchFromGroup = kind === 'workspace' && v.watch_source && v.watch_source !== 'workspace' && v.effective_watch;
@@ -4211,8 +4290,10 @@ const appState = () => ({
   // The watcher's settings as saved: null = not set at this level (a
   // workspace then takes its group's).
   pipeWatch(): PipeWatch | null {
-    if (!this.pipe.watchMode) return null;
-    const out: PipeWatch = { mode: this.pipe.watchMode };
+    if (!this.pipe.watchMode && !this.pipe.watchDistil) return null;
+    const parts = this.pipe.watchMode && this.pipe.watchMode !== 'off' ? this.pipe.watchMode.split(',') : [];
+    if (this.pipe.watchDistil) parts.push('distil');
+    const out: PipeWatch = { mode: parts.length ? parts.join(',') : 'off' };
     if (this.pipe.watchRunner.trim()) out.runner = this.pipe.watchRunner.trim();
     const b = parseFloat(this.pipe.watchBudget);
     if (b > 0) out.budget_usd = b;
@@ -4224,7 +4305,8 @@ const appState = () => ({
     if (parts.includes('close')) said.push('When an item that went through the pipeline is done or discarded, an agent reads its record and proposes changes; you accept or dismiss each.');
     if (parts.includes('outcome')) said.push('Once more when its pull request was closed without merging, stayed open 30 days, or got commits after your sign-off.');
     if (parts.includes('period')) said.push('Mondays, over every item the workspace closed the week before: what keeps coming back across items.');
-    if (said.length) return said.join(' ') + ' One watch at a time, within the day\'s budget (default $5).';
+    if (this.pipe.watchDistil) said.push('Mondays, each person\'s captured prompts and decisions here are distilled into candidate preferences they confirm on the Preferences page.');
+    if (said.length) return said.join(' ') + ' One watch or distil at a time, within the day\'s budget (default $5).';
     if (this.pipe.watchMode === 'off') return 'Off here; an approver can still run a watch on a closed item, or over the last seven days, by hand.';
     if (this.pipe.watchInherited) return 'Inherited: ' + this.pipe.watchInherited + '.';
     return 'Not set: off, unless a group sets it.';

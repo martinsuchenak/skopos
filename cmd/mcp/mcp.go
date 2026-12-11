@@ -115,6 +115,9 @@ func NewMCPHandler(statusService *status.Service, blackboardService *blackboard.
 	if watchReader != nil {
 		registerWatchTools(server, watchReader)
 	}
+	if prefsReader != nil {
+		registerPrefsTools(server, prefsReader)
+	}
 
 	return filterToolsList(http.HandlerFunc(server.HandleRequest))
 }

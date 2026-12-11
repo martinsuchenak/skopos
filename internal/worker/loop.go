@@ -379,8 +379,9 @@ func PhaseAdmissible(itemStatus, stage string) bool {
 		return itemStatus == "in_review" || itemStatus == "blocked"
 	case "branch_review":
 		return itemStatus == "queued" || itemStatus == "implementing"
-	case "watch":
-		// The watcher reads closed items only.
+	case "watch", "distil":
+		// The watcher reads closed items only; a distil run's item is a
+		// hidden one, done from the start.
 		return itemStatus == "done" || itemStatus == "discarded"
 	}
 	return false
@@ -590,7 +591,7 @@ func (w *Worker) execute(ctx context.Context, run *Run) {
 // quota pause run without it.
 func (w *Worker) runStage(ctx context.Context, run *Run, log *slog.Logger) error {
 	// A watch reads the record only: it never touches the clone.
-	if repo := w.repo(run.WorkspaceID); repo != nil && repo.Checkout == checkoutBranch && run.Stage != "watch" {
+	if repo := w.repo(run.WorkspaceID); repo != nil && repo.Checkout == checkoutBranch && run.Stage != "watch" && run.Stage != "distil" {
 		release, err := w.holdClone(ctx, repo, log)
 		if err != nil {
 			return err
@@ -612,6 +613,8 @@ func (w *Worker) runStage(ctx context.Context, run *Run, log *slog.Logger) error
 		return w.stageSynthesize(ctx, run, log)
 	case "watch":
 		return w.stageWatch(ctx, run, log)
+	case "distil":
+		return w.stageDistil(ctx, run, log)
 	}
 	return fmt.Errorf("unknown stage %q", run.Stage)
 }
@@ -812,8 +815,8 @@ func (w *Worker) agentRun(dir, prompt, schema string, tools []string, timeout ti
 	if withSkopos {
 		// A watch runs with the review profile but has tools of its own.
 		toolPhase := phase
-		if run.Stage == "watch" {
-			toolPhase = "watch"
+		if run.Stage == "watch" || run.Stage == "distil" {
+			toolPhase = run.Stage
 		}
 		tools = append(slices.Clone(tools), skoposTools(toolPhase)...)
 	}

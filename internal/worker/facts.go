@@ -25,7 +25,7 @@ import (
 
 // readOnlyStages are the stages a read-only runner (codex) can run:
 // every stage but implement.
-var readOnlyStages = []string{"branch_review", "compare", "plan", "qa", "review", "second_opinion", "synthesize", "watch"}
+var readOnlyStages = []string{"branch_review", "compare", "plan", "qa", "review", "second_opinion", "synthesize", "watch", "distil"}
 
 // proxyEnv and endpointEnv: the variables that change where an agent
 // CLI's requests go (internal/policy/env.go — the server checks a stage's

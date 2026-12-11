@@ -223,10 +223,10 @@ func TestClaimSendsTheFeature(t *testing.T) {
 	if _, err := NewClient(srv.URL, "k").Claim(t.Context(), "w1", []string{"claude"}, []string{"ws"}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Every feature this release has: the run's MCP servers and its focus
-	// brief from the claim answer.
+	// Every feature this release has: the run's MCP servers, its focus
+	// brief and its preferences from the claim answer.
 	features, _ := body["features"].([]any)
-	if len(features) != 2 || features[0] != FeatureRunMCP || features[1] != FeatureRunBrief {
+	if len(features) != 3 || features[0] != FeatureRunMCP || features[1] != FeatureRunBrief || features[2] != FeatureRunPreferences {
 		t.Fatalf("features: %v", body["features"])
 	}
 }

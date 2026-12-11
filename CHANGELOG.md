@@ -42,8 +42,22 @@ versions follow [Semantic Versioning](https://semver.org/).
   (`cleanup.captures_days`) and readable by their person and root only
   (`skopos capture list|forget`, `/api/captures`). A prompt starting with
   `#nocapture` is never sent; run tokens and worker keys cannot capture.
-  They are the record for preferences you confirm later; nothing acts on
-  them yet.
+  They are the record preferences are distilled from.
+- **Preferences.** A distil run reads one person's captured prompts and
+  gate decisions in a workspace and proposes preferences: short
+  statements of how they want agents to work, each resting on the captures
+  and decisions it cites. A candidate applies only once a person confirms
+  it, in the dashboard's **Preferences** view: its own person for
+  themselves, an approver for the workspace, an approver of every member
+  for a group. The text may be edited first; text that reads as a grant (a
+  tool, a command, a host, a credential) is refused. Confirmed preferences
+  go into the plan, implement, review and QA prompts of pipeline runs,
+  with the claim (the person's own ones for items made for them), and into
+  `skopos_context` for hands-on sessions. A distil runs weekly with
+  `distil` in the watcher's mode (Mondays, per person with five or more
+  captures since their last), or by hand (**Distil my captures now**,
+  `POST /api/preferences/distil`). API: `/api/preferences`,
+  `/api/preferences/applying`, `/api/preferences/{id}/confirm|dismiss|retire`.
 - **A person per API key**: `skopos key create|edit --person`, and
   `server.owner` (`--owner`, `SKOPOS_OWNER`) for the root key.
 
