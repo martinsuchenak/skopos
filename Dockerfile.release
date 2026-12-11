@@ -2,7 +2,7 @@
 # release already produced (dashboard embedded): no compiling here. To build
 # from source, use Dockerfile instead. Keep the runtime in step with its
 # runtime stage.
-FROM alpine:3.24
+FROM alpine:3.25
 
 # UID 1000: skopos.nomad runs Litestream as 1000:1000 on the same files.
 # git: the code index's server-side refresher clones and pulls the
