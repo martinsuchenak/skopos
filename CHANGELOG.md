@@ -4,6 +4,36 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.55.0] — 2026-12-15
+
+### Added
+
+- **A note on each finding you send back.** In the item preview, a ticked
+  finding, and one to fix or still open, has its own box for what you want
+  done about it; the notes box below the list is for everything else. The
+  note goes with that finding to the implementer, and the review or QA that
+  checks it again reads it too. It shows in the finding's history and under
+  the item's change requests. In the API an entry of `findings` on
+  `request-changes` and `retry` is an id or `{"id": "…", "note": "…"}`
+  (at most 1000 bytes).
+- **What a gate left unanswered.** The response of approve, request
+  changes and retry lists the open questions it recorded as skipped
+  (`answers_skipped`), and the Slack reply says so: "Left unanswered
+  (recorded as skipped): codex-sol 1." When several planners asked, the
+  reply names whose question each answer went to.
+
+### Fixed
+
+- **Answers at a gate with several plan candidates.** When two candidates
+  each asked a question 1, a bare `1) a` matched neither: it was kept as
+  approval notes and both questions were recorded as skipped, without a
+  word. Now a numbered answer that could belong to more than one planner is
+  refused, with a message showing how to name the planner (`codex-sol 1) a`
+  or a `To codex-sol:` line). Approving one candidate makes its planner's
+  questions the ones a bare number answers, and a number only one planner
+  asked needs no name. A numbered note that picks no option
+  ("1. keep the old endpoint") stays a note.
+
 ## [0.54.0] — 2026-12-11
 
 ### Added
