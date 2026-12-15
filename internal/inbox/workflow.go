@@ -362,6 +362,7 @@ func (s *Service) Approve(ctx context.Context, itemID string, input ApproveInput
 	// refused answer leaves the item as it was.
 	answers := input.Answers
 	answers.Notes = input.Notes
+	answers.Revision = input.RevisionID // a candidate's own questions come first
 	if input.prepared, err = s.prepareAnswers(ctx, item, qa.ActionApprove, answers, true); err != nil {
 		return nil, err
 	}
@@ -622,6 +623,7 @@ func (s *Service) commitAnswers(ctx context.Context, item *Item, p *qa.Prepared,
 	}
 	if item != nil {
 		item.AnswersMatched = p.Matches
+		item.AnswersSkipped = p.Skipped
 	}
 }
 
@@ -686,6 +688,9 @@ type ChangesInput struct {
 	// review or a second opinion, whatever their state. Only at the review
 	// gate: they go to the implementer and are checked again afterwards.
 	Findings []string
+	// FindingNotes: what the approver says about one of those findings (by
+	// id; each must be in Findings). It goes with that finding.
+	FindingNotes map[string]string
 }
 
 // RequestChangesWith is RequestChangesOn with answers.
@@ -722,16 +727,17 @@ func (s *Service) RequestChangesWith(ctx context.Context, itemID string, in Chan
 		if item.Status != StatusInReview {
 			return nil, fmt.Errorf("%w: findings are sent back from the review gate (item is %s)", ErrInvalidInput, statusLabel(item.Status))
 		}
-		if err := s.checkSendBack(ctx, item.ID, in.Findings); err != nil {
+		if err := s.checkSendBack(ctx, item.ID, in.Findings, in.FindingNotes); err != nil {
 			return nil, err
 		}
 		// The item says in words what was asked; the next run's prompt
 		// gets the findings themselves from the record.
-		notes = joinNotes(notes, s.sentBackNotes(ctx, item.ID, in.Findings))
+		notes = joinNotes(notes, s.sentBackNotes(ctx, item.ID, in.Findings, in.FindingNotes))
 	}
 	revID, baseSHA := s.approvedRevision(ctx, item)
 	answers := in.Answers
 	answers.Notes = notes
+	answers.Revision = in.RevisionID
 	prepared, perr := s.prepareAnswers(ctx, item, qa.ActionRequestChanges, answers, true)
 	if perr != nil {
 		return nil, perr
@@ -801,7 +807,7 @@ func (s *Service) RequestChangesWith(ctx context.Context, itemID string, in Chan
 	}
 	if err == nil {
 		s.commitAnswers(ctx, out, prepared, "", via)
-		s.sendBack(ctx, out, in.Findings, via)
+		s.sendBack(ctx, out, in.Findings, in.FindingNotes, via)
 	}
 	return out, err
 }
@@ -849,6 +855,8 @@ type RetryInput struct {
 	Answers  qa.AnswersInput
 	Via      string
 	Findings []string
+	// FindingNotes: as ChangesInput.FindingNotes.
+	FindingNotes map[string]string
 }
 
 // retryStage is what a retry of the item starts: the review of a
@@ -970,10 +978,10 @@ func (s *Service) RetryOn(ctx context.Context, itemID string, in RetryInput) (*I
 		if stage != "implement" {
 			return nil, fmt.Errorf("%w: findings are sent back to an implementation; this retry starts the %s stage", ErrInvalidInput, strings.ReplaceAll(stage, "_", " "))
 		}
-		if err := s.checkSendBack(ctx, item.ID, in.Findings); err != nil {
+		if err := s.checkSendBack(ctx, item.ID, in.Findings, in.FindingNotes); err != nil {
 			return nil, err
 		}
-		appendFindings, nerr := s.appendNotes(ctx, "## Change requests", s.sentBackNotes(ctx, item.ID, in.Findings))
+		appendFindings, nerr := s.appendNotes(ctx, "## Change requests", s.sentBackNotes(ctx, item.ID, in.Findings, in.FindingNotes))
 		if nerr != nil {
 			return nil, nerr
 		}
@@ -993,7 +1001,7 @@ func (s *Service) RetryOn(ctx context.Context, itemID string, in RetryInput) (*I
 	}
 	if err == nil {
 		s.commitAnswers(ctx, out, prepared, "", via)
-		s.sendBack(ctx, out, in.Findings, via)
+		s.sendBack(ctx, out, in.Findings, in.FindingNotes, via)
 	}
 	return out, err
 }

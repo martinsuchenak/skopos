@@ -38,7 +38,8 @@ finding — do not block on it; you may mention a residual concern as a nit.
 An earlier review raised these, and they went back to be fixed. Check each one against the code
 as it is now.
 {{range .Recheck}}
-- `{{.Handle}}` ({{.Severity}}, raised by {{.By}}{{if .File}}, `{{.File}}`{{end}}): {{.Text}}{{if .ClaimText}}
+- `{{.Handle}}` ({{.Severity}}, raised by {{.By}}{{if .File}}, `{{.File}}`{{end}}): {{.Text}}{{if .SendNote}}
+  The approver's note when sending it back: {{.SendNote}}{{end}}{{if .ClaimText}}
   The implementer says: {{.ClaimText}}{{if .ClaimNote}}. {{.ClaimNote}}{{end}}{{end}}{{if .ReviewNote}}
   The last check found it not fixed: {{.ReviewNote}}{{end}}
 {{end}}

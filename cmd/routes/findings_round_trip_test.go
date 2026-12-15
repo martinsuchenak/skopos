@@ -236,13 +236,16 @@ func TestIntegrationFindingsRoundTrip(t *testing.T) {
 	// At the review gate, request changes can send a finding back too: the
 	// nit from round one, which nobody followed until now.
 	nitID := record(root)["rename lim"]["id"].(string)
-	mustDo(t, approver.req("POST", "/api/inbox/"+itemID+"/request-changes", `{"findings":["`+nitID+`"]}`), 200)
+	// A finding may carry the approver's note ({id, note}); one longer than
+	// the record keeps is refused before anything moves.
+	mustDo(t, approver.req("POST", "/api/inbox/"+itemID+"/request-changes", `{"findings":[{"id":"`+nitID+`","note":"`+strings.Repeat("x", 1001)+`"}]}`), 400, "note over the limit")
+	mustDo(t, approver.req("POST", "/api/inbox/"+itemID+"/request-changes", `{"findings":[{"id":"`+nitID+`","note":"call it limit"}]}`), 200)
 	if nit := record(root)["rename lim"]; nit["state"] != "open" || nit["tracked"] != true {
 		t.Fatalf("a nit sent back is followed: %v", nit)
 	}
 	impl4 := claimAs("w1", "claude")
-	if got := read(impl4, "w1"); texts(got["fix"]) != "rename lim" {
-		t.Fatalf("round four, to fix: %v", got)
+	if got := read(impl4, "w1"); texts(got["fix"]) != "rename lim" || got["fix"][0]["send_note"] != "call it limit" {
+		t.Fatalf("round four, to fix (with the approver's note): %v", got)
 	}
 	if sendBack(approver) != "" {
 		t.Fatalf("send_back while implementing: %v", sendBack(approver))

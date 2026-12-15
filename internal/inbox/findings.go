@@ -17,7 +17,7 @@ import (
 type FindingLog interface {
 	Item(ctx context.Context, itemID string) ([]findings.Finding, error)
 	Check(ctx context.Context, itemID string, ids []string) error
-	SendBack(ctx context.Context, itemID string, ids []string, who findings.Who) ([]findings.Finding, error)
+	SendBack(ctx context.Context, itemID string, ids []string, notes map[string]string, who findings.Who) ([]findings.Finding, error)
 	Waive(ctx context.Context, itemID, id, note string, who findings.Who) (*findings.Finding, error)
 }
 
@@ -73,9 +73,25 @@ func findingWho(ctx context.Context, via string) findings.Who {
 	return findings.Who{Actor: actor, KeyID: keyID, Via: via}
 }
 
-// checkSendBack refuses finding ids the item does not have, before the
-// action that would send them back queues anything.
-func (s *Service) checkSendBack(ctx context.Context, itemID string, ids []string) error {
+// checkSendBack refuses finding ids the item does not have, and a note for
+// a finding that is not sent back or longer than the record keeps, before
+// the action that would send them back queues anything.
+func (s *Service) checkSendBack(ctx context.Context, itemID string, ids []string, notes map[string]string) error {
+	sent := map[string]bool{}
+	for _, id := range ids {
+		sent[strings.TrimSpace(id)] = true
+	}
+	for id, note := range notes {
+		if strings.TrimSpace(note) == "" {
+			continue
+		}
+		if !sent[strings.TrimSpace(id)] {
+			return fmt.Errorf("%w: a note for finding %s, which is not sent back", ErrInvalidInput, id)
+		}
+		if len(strings.TrimSpace(note)) > findings.MaxNote {
+			return fmt.Errorf("%w: the note for finding %s is %d bytes; the limit is %d", ErrInvalidInput, id, len(strings.TrimSpace(note)), findings.MaxNote)
+		}
+	}
 	if len(ids) == 0 {
 		return nil
 	}
@@ -91,7 +107,7 @@ func (s *Service) checkSendBack(ctx context.Context, itemID string, ids []string
 // sentBackNotes is the findings the approver sends back, as the item's
 // change requests read them: the implementer's prompt gets them from the
 // record by id, and the item says in words what was asked.
-func (s *Service) sentBackNotes(ctx context.Context, itemID string, ids []string) string {
+func (s *Service) sentBackNotes(ctx context.Context, itemID string, ids []string, notes map[string]string) string {
 	if len(ids) == 0 || s.findings == nil {
 		return ""
 	}
@@ -99,6 +115,7 @@ func (s *Service) sentBackNotes(ctx context.Context, itemID string, ids []string
 	if err != nil {
 		return ""
 	}
+	notes = trimmedNotes(notes)
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[strings.TrimSpace(id)] = true
@@ -113,6 +130,9 @@ func (s *Service) sentBackNotes(ctx context.Context, itemID string, ids []string
 			loc = " `" + f.File + "`"
 		}
 		fmt.Fprintf(&b, "\n- (%s, %s)%s %s", f.Severity, f.By(), loc, f.Text)
+		if note := strings.TrimSpace(notes[f.ID]); note != "" {
+			fmt.Fprintf(&b, "\n  Your note: %s", strings.Join(strings.Fields(note), " "))
+		}
 	}
 	if b.Len() == 0 {
 		return ""
@@ -126,13 +146,14 @@ func (s *Service) sentBackNotes(ctx context.Context, itemID string, ids []string
 // words, so a write that fails does not undo the action: it is tried once
 // more and, failing again, put in the item's audit trail — the findings
 // are then fixed from the change requests and not followed in the record.
-func (s *Service) sendBack(ctx context.Context, item *Item, ids []string, via string) {
+func (s *Service) sendBack(ctx context.Context, item *Item, ids []string, notes map[string]string, via string) {
 	if len(ids) == 0 || s.findings == nil || item == nil {
 		return
 	}
-	sent, err := s.findings.SendBack(ctx, item.ID, ids, findingWho(ctx, via))
+	notes = trimmedNotes(notes)
+	sent, err := s.findings.SendBack(ctx, item.ID, ids, notes, findingWho(ctx, via))
 	if err != nil {
-		sent, err = s.findings.SendBack(ctx, item.ID, ids, findingWho(ctx, via))
+		sent, err = s.findings.SendBack(ctx, item.ID, ids, notes, findingWho(ctx, via))
 	}
 	if err != nil {
 		s.auditItem(ctx, item.ID, "inbox.findings_send_back", via, "not recorded ("+err.Error()+"): "+strings.Join(ids, ", "), "")
@@ -142,7 +163,25 @@ func (s *Service) sendBack(ctx context.Context, item *Item, ids []string, via st
 	for _, f := range sent {
 		names = append(names, f.ID)
 	}
-	s.auditItem(ctx, item.ID, "inbox.findings_send_back", via, fmt.Sprintf("%d sent back to be fixed: %s", len(names), strings.Join(names, ", ")), "")
+	withNote := ""
+	if len(notes) > 0 {
+		withNote = fmt.Sprintf(" (%d with a note)", len(notes))
+	}
+	s.auditItem(ctx, item.ID, "inbox.findings_send_back", via, fmt.Sprintf("%d sent back to be fixed%s: %s", len(names), withNote, strings.Join(names, ", ")), "")
+}
+
+// trimmedNotes keys the notes by trimmed id and drops empty ones.
+func trimmedNotes(notes map[string]string) map[string]string {
+	out := map[string]string{}
+	for id, note := range notes {
+		if n := strings.TrimSpace(note); n != "" {
+			out[strings.TrimSpace(id)] = n
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // WaiveFinding records that the approver accepts a finding as it is: it is

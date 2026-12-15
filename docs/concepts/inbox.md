@@ -99,7 +99,10 @@ inbox answer`). A correction names the answer it replaces (`replaces`).
 Each answer records who gave it, through which surface, with which action
 and approval; the item gets an `## Answers` section written from them, and
 the response's `answers_matched` says what the text was read as. Open
-questions a gate passes unanswered are recorded as skipped. The next run's
+questions a gate passes unanswered are recorded as skipped and listed in the
+response's `answers_skipped`. A bare `1) a` that could answer more than one
+open set's question is refused; approving a candidate makes its own set the
+one a bare number answers. The next run's
 prompt reads the decisions from the record
 (`POST /api/runs/{id}/questions/read`), which notes the first run that used
 each answer. See [the pipeline tutorial](../guides/pipeline.md#6-run-your-first-item).

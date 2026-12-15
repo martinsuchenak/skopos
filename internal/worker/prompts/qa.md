@@ -77,7 +77,8 @@ with `options` where the choices are clear. The approver answers, and QA runs ag
 
 These were raised before and went back to be fixed. Test each one again on this commit.
 {{range .Recheck}}
-- `{{.Handle}}` ({{.Severity}}, raised by {{.By}}{{if .File}}, `{{.File}}`{{end}}): {{.Text}}{{if .ClaimText}}
+- `{{.Handle}}` ({{.Severity}}, raised by {{.By}}{{if .File}}, `{{.File}}`{{end}}): {{.Text}}{{if .SendNote}}
+  The approver's note when sending it back: {{.SendNote}}{{end}}{{if .ClaimText}}
   The implementer says: {{.ClaimText}}{{if .ClaimNote}}. {{.ClaimNote}}{{end}}{{end}}{{if .ReviewNote}}
   The last check found it not fixed: {{.ReviewNote}}{{end}}
 {{end}}

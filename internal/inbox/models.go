@@ -203,6 +203,9 @@ type Item struct {
 	// AnswersMatched: on an action's response, what its answers were read
 	// as (internal/qa Match): linked to a question, or a general answer.
 	AnswersMatched []qa.Match `json:"answers_matched,omitempty"`
+	// AnswersSkipped: on a gate action's response, the open questions it
+	// left unanswered (recorded as skipped).
+	AnswersSkipped []qa.Match `json:"answers_skipped,omitempty"`
 	// StartError: on a create with start, why the item was created but
 	// not started (it stays open).
 	StartError string `json:"start_error,omitempty"`

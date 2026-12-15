@@ -2,6 +2,7 @@ package qa
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -16,6 +17,10 @@ type AnswersInput struct {
 	// in them that answer open questions are recorded as answers; the rest
 	// stays notes. Set by the server, not read from JSON.
 	Notes string
+	// Revision is the plan revision the action approves (a candidate of a
+	// plan round): its planner's open set is the one a bare "1) a" answers
+	// when several sets are open. Set by the server, not read from JSON.
+	Revision string
 }
 
 // AnswerItem answers one question by id.
@@ -57,6 +62,9 @@ type Match struct {
 	Option     string `json:"option,omitempty"`
 	Replaces   string `json:"replaces,omitempty"`
 	General    bool   `json:"general,omitempty"`
+	// Asked names whose question it is (Set.Asked) when several sets were
+	// open, so a reply can say "solve@claude 1".
+	Asked string `json:"asked,omitempty"`
 }
 
 var (
@@ -76,22 +84,60 @@ type matched struct {
 	report  []Match
 }
 
+// matchOpts says how matchText reads: notes (lines that answer nothing stay
+// notes), the set a bare number answers first (preferred, a set id),
+// answered (questions the same action answers by id: not open for the
+// text), and lenient (the rules of before: a bare number answers only the
+// set in context, and nothing is refused — for replaying history, where
+// nobody can be asked and the result must not change).
+type matchOpts struct {
+	notes     bool
+	preferred string
+	answered  map[string]bool
+	lenient   bool
+}
+
+// ErrAmbiguous: a numbered answer line could answer a question of more than
+// one open set. Wraps ErrInvalidInput.
+var ErrAmbiguous = fmt.Errorf("%w: ambiguous answer", ErrInvalidInput)
+
 // matchText reads free text against the open sets (§3.3):
 //
 //   - "1) a", "1. b — words", "2) Redis": a linked answer to question n of
 //     the set in context (the only open set, or the one a "To <label>:"
-//     line or a "<label> 1) a" prefix names); a letter is an option when
-//     that question has one, the rest is the answer's text;
+//     line or a "<label> 1) a" prefix names; else the preferred set when it
+//     has an open question n; else the one open set that has one — two or
+//     more = refused, ErrAmbiguous, unless lenient); a letter is an option
+//     when that question has one, the rest is the answer's text;
 //   - "1. <question text>" followed by "   Answer: …" (the dashboard's
 //     rendering) reads the same;
 //   - an indented line continues the answer above it;
 //   - anything else is a general answer to the set in context (every open
 //     set when none is), or in notes mode stays notes.
-func matchText(open []Set, text string, notesMode bool) matched {
+func matchText(open []Set, text string, o matchOpts) (matched, error) {
+	notesMode := o.notes
 	m := matched{general: map[string]string{}}
 	var ctxSet *Set
 	if len(open) == 1 {
 		ctxSet = &open[0]
+	}
+	var preferred *Set
+	for i := range open {
+		if !o.lenient && o.preferred != "" && open[i].ID == o.preferred {
+			preferred = &open[i]
+		}
+	}
+	openN := func(s *Set, n int) *Question {
+		if s == nil {
+			return nil
+		}
+		var q *Question
+		for j := range s.Questions {
+			if s.Questions[j].N == n && s.Questions[j].State == StateOpen && !o.answered[s.Questions[j].ID] {
+				q = &s.Questions[j]
+			}
+		}
+		return q
 	}
 	generalLines := map[string][]string{}
 	var noteLines []string
@@ -143,18 +189,19 @@ func matchText(open []Set, text string, notesMode bool) matched {
 			continue
 		}
 		set := ctxSet
+		n := atoi(g[2])
 		if g[1] != "" {
 			set = byLabel(g[1])
-		}
-		n := atoi(g[2])
-		var q *Question
-		if set != nil {
-			for j := range set.Questions {
-				if set.Questions[j].N == n && set.Questions[j].State == StateOpen {
-					q = &set.Questions[j]
-				}
+		} else if set == nil && !o.lenient {
+			set = pickSet(open, preferred, n, openN)
+			// Several sets could own the line. As an answer it is refused;
+			// in notes, only a line that picks an option one of them has
+			// reads as an answer — "1. keep the old endpoint" stays a note.
+			if who := askersOf(open, n, openN); set == nil && len(who) > 1 && (!notesMode || picksOption(open, n, strings.TrimSpace(g[3]), openN)) {
+				return matched{}, ambiguous(strings.TrimSpace(line), n, who)
 			}
 		}
+		q := openN(set, n)
 		if q == nil {
 			last = -1
 			rest(line)
@@ -202,7 +249,11 @@ func matchText(open []Set, text string, notesMode bool) matched {
 			m.answers = append(m.answers, a)
 			last = len(m.answers) - 1
 		}
-		m.report = append(m.report, Match{Line: strings.TrimSpace(line), QuestionID: q.ID, SetID: set.ID, N: q.N, Option: a.Option})
+		mt := Match{Line: strings.TrimSpace(line), QuestionID: q.ID, SetID: set.ID, N: q.N, Option: a.Option}
+		if len(open) > 1 {
+			mt.Asked = whoAsked(*set)
+		}
+		m.report = append(m.report, mt)
 	}
 	for id, ls := range generalLines {
 		if t := strings.TrimSpace(strings.Join(ls, "\n")); t != "" {
@@ -210,7 +261,86 @@ func matchText(open []Set, text string, notesMode bool) matched {
 		}
 	}
 	m.notes = strings.TrimSpace(strings.Join(noteLines, "\n"))
-	return m
+	return m, nil
+}
+
+// pickSet is the set a bare "n) …" answers when no set is in context: the
+// preferred set when it has an open question n, else the only open set that
+// has one (nil when none or several do).
+func pickSet(open []Set, preferred *Set, n int, openN func(*Set, int) *Question) *Set {
+	if openN(preferred, n) != nil {
+		return preferred
+	}
+	var found *Set
+	for i := range open {
+		if openN(&open[i], n) != nil {
+			if found != nil {
+				return nil
+			}
+			found = &open[i]
+		}
+	}
+	return found
+}
+
+// picksOption reports whether body starts with an option letter that an
+// open question n of some set has ("a", "(b)", "c — words").
+func picksOption(open []Set, n int, body string, openN func(*Set, int) *Question) bool {
+	o := optionPick.FindStringSubmatch(body)
+	if o == nil {
+		return false
+	}
+	idx := int(o[1][0] - 'a')
+	for i := range open {
+		if q := openN(&open[i], n); q != nil && idx < len(q.Options) {
+			return true
+		}
+	}
+	return false
+}
+
+// askersOf names the open sets that have an open question n.
+func askersOf(open []Set, n int, openN func(*Set, int) *Question) []string {
+	var who []string
+	for i := range open {
+		if openN(&open[i], n) != nil {
+			who = append(who, whoAsked(open[i]))
+		}
+	}
+	return who
+}
+
+// whoAsked is Set.Asked with a word for a set that names nobody.
+func whoAsked(s Set) string {
+	if a := s.Asked(); a != "" {
+		return a
+	}
+	if s.Asker == AskerPlanner {
+		return "the planner"
+	}
+	return "the " + s.Asker
+}
+
+// ambiguous is the refusal for a numbered line several sets could own: it
+// says how to name the set (a "<label> n) …" prefix works only for a label
+// without spaces; a "To <label>:" line above always does).
+func ambiguous(line string, n int, who []string) error {
+	var ways []string
+	for _, w := range who {
+		if !strings.ContainsAny(w, " \t") {
+			ways = append(ways, fmt.Sprintf("“%s %d) …”", w, n))
+		}
+	}
+	ways = append(ways, fmt.Sprintf("a line “To %s:” above it", who[0]))
+	return fmt.Errorf("%w: “%s” could answer question %d of %s; say whose question it is: %s",
+		ErrAmbiguous, line, n, joinOr(who), strings.Join(ways, " or "))
+}
+
+func joinOr(xs []string) string {
+	if len(xs) <= 1 {
+		return strings.Join(xs, "")
+	}
+	return strings.Join(xs[:len(xs)-1], ", ") + " or " + xs[len(xs)-1]
 }
 
 func norm(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }

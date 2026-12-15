@@ -1152,10 +1152,11 @@ func isCommand(w string) bool {
 }
 
 // postMatched replies with what an action's answers were recorded as: the
-// questions answered (and the option), and whether the rest became an
-// answer to the round's questions.
+// questions answered (and the option, and whose question when several
+// planners asked), whether the rest became an answer to the round's
+// questions, and the open questions the action left unanswered.
 func (r *slackRelay) postMatched(ctx context.Context, thread string, item *inbox.Item) {
-	if item == nil || len(item.AnswersMatched) == 0 {
+	if item == nil || (len(item.AnswersMatched) == 0 && len(item.AnswersSkipped) == 0) {
 		return
 	}
 	var linked []string
@@ -1163,7 +1164,7 @@ func (r *slackRelay) postMatched(ctx context.Context, thread string, item *inbox
 	for _, m := range item.AnswersMatched {
 		switch {
 		case m.QuestionID != "":
-			s := strconv.Itoa(m.N)
+			s := questionRef(m)
 			if m.Option != "" {
 				s += ") " + m.Option
 			}
@@ -1179,9 +1180,27 @@ func (r *slackRelay) postMatched(ctx context.Context, thread string, item *inbox
 	if general {
 		parts = append(parts, "the rest as an answer to the round's questions")
 	}
+	var msg []string
 	if len(parts) > 0 {
-		r.post(ctx, thread, "📝 Recorded "+strings.Join(parts, "; ")+".")
+		msg = append(msg, "📝 Recorded "+strings.Join(parts, "; ")+".")
 	}
+	if len(item.AnswersSkipped) > 0 {
+		var skipped []string
+		for _, m := range item.AnswersSkipped {
+			skipped = append(skipped, questionRef(m))
+		}
+		msg = append(msg, "⚠️ Left unanswered (recorded as skipped): "+strings.Join(skipped, ", ")+".")
+	}
+	r.post(ctx, thread, strings.Join(msg, "\n"))
+}
+
+// questionRef names a matched question: "1", or "solve@claude 1" when the
+// match says whose question it is.
+func questionRef(m qa.Match) string {
+	if m.Asked != "" {
+		return m.Asked + " " + strconv.Itoa(m.N)
+	}
+	return strconv.Itoa(m.N)
 }
 
 // isAgentsCommand: the per-item agents switch replies.

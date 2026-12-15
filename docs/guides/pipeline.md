@@ -314,9 +314,15 @@ sections are written from the record, and the audit trail has a
 text. In free text, lines like `1) a`, `1. b — and drop the docs` or
 `2) Redis` answer question 1 or 2 of the open questions, by option letter
 and/or in words. With several planners asking at once, `<label> 1) a` or a
-`To <label>:` line picks whose question. The rest of the text is an answer
-to the round's questions as a whole. The action's response says which lines
-answered which question. Notes work the same for the lines that answer
+`To <label>:` line picks whose question. Approving one candidate makes its
+planner's questions the ones a bare number answers; a number only one
+planner's questions have needs no label. A bare number that could answer
+more than one planner's question is refused with a message naming them, so
+nothing is recorded under the wrong question or skipped by mistake. The rest
+of the text is an answer to the round's questions as a whole. The action's
+response says which lines answered which question (`answers_matched`) and
+which open questions it left unanswered (`answers_skipped`); the Slack reply
+lists both. Notes work the same for the lines that answer
 (`approve: 1) a, 2) Redis` in Slack, `--notes` in the CLI); the rest of the
 notes stays notes.
 

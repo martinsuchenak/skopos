@@ -124,7 +124,7 @@ func (s *Service) importAll(ctx context.Context, itemID, workspaceID, content st
 				rows = append(rows, Answer{Kind: KindGeneral, Text: strings.TrimSpace(sec.Body)})
 			}
 			if len(open) > 0 {
-				m := matchText(open, sec.Body, !itemtext.HeadingIs(sec, "Answers"))
+				m, _ := matchText(open, sec.Body, matchOpts{notes: !itemtext.HeadingIs(sec, "Answers"), lenient: true})
 				rows = append(rows, m.answers...)
 				for id, g := range m.general {
 					rows = append(rows, Answer{Kind: KindGeneral, SetID: id, Text: g})

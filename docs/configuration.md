@@ -749,6 +749,12 @@ which are still open.
   - **Tick** a finding to send it back with Request changes or Retry.
     Request changes then needs no notes. Findings to fix and still open
     go back without a tick.
+  - **A note on one finding.** A ticked finding, and one to fix or still
+    open, has its own box for what you want done about it. The note goes
+    with that finding to the implementer, and the review that checks it
+    again reads it too. The notes box below the list is for everything
+    else. In the API, an entry of `findings` is an id or
+    `{"id": "…", "note": "…"}` (at most 1000 bytes).
   - **Waive** asks for a note and accepts the finding; a blocking finding
     needs the note.
   - The Agent review and Second opinion steps show each run's findings

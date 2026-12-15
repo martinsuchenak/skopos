@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,7 +26,55 @@ type actionRequest struct {
 	RevisionID  string          `json:"revision_id"`  // approve: bind to the revision the approver saw; request-changes: the plan candidate to revise
 	ContentHash string          `json:"content_hash"` // approve: optional stronger binding
 	BaseSHA     string          `json:"base_sha"`     // amend-plan
-	Findings    []string        `json:"findings"`     // request-changes, retry: review findings (ids) to have fixed
+	Findings    FindingPicks    `json:"findings"`     // request-changes, retry: review findings to have fixed (ids, or {id, note})
+}
+
+// FindingPick is a finding sent back, with what the approver says about it.
+type FindingPick struct {
+	ID   string `json:"id"`
+	Note string `json:"note,omitempty"`
+}
+
+// FindingPicks is the findings an action sends back. JSON: a list whose
+// entries are an id or {id, note}.
+type FindingPicks []FindingPick
+
+func (p *FindingPicks) UnmarshalJSON(b []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(FindingPicks, 0, len(raw))
+	for _, r := range raw {
+		var id string
+		if json.Unmarshal(r, &id) == nil {
+			out = append(out, FindingPick{ID: id})
+			continue
+		}
+		var f FindingPick
+		if err := json.Unmarshal(r, &f); err != nil {
+			return err
+		}
+		out = append(out, f)
+	}
+	*p = out
+	return nil
+}
+
+// Split is the ids and the notes by id (nil when no note).
+func (p FindingPicks) Split() ([]string, map[string]string) {
+	var ids []string
+	var notes map[string]string
+	for _, f := range p {
+		ids = append(ids, f.ID)
+		if strings.TrimSpace(f.Note) != "" {
+			if notes == nil {
+				notes = map[string]string{}
+			}
+			notes[f.ID] = f.Note
+		}
+	}
+	return ids, notes
 }
 
 type transitionRequest struct {
@@ -125,8 +174,9 @@ func (h *Handler) RequestChanges(w http.ResponseWriter, r *http.Request) {
 		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	ids, notes := req.Findings.Split()
 	item, err := h.service.RequestChangesWith(r.Context(), r.PathValue("id"), ChangesInput{
-		Notes: req.Notes, Answers: req.Answers, Via: viaFrom(r, ""), RevisionID: req.RevisionID, Findings: req.Findings,
+		Notes: req.Notes, Answers: req.Answers, Via: viaFrom(r, ""), RevisionID: req.RevisionID, Findings: ids, FindingNotes: notes,
 	})
 	h.respondTransition(w, item, err)
 }
@@ -174,7 +224,8 @@ func (h *Handler) Retry(w http.ResponseWriter, r *http.Request) {
 	if a := strings.TrimSpace(req.Answer); a != "" {
 		answers.Text = strings.TrimSpace(answers.Text + "\n" + a)
 	}
-	item, err := h.service.RetryOn(r.Context(), r.PathValue("id"), RetryInput{Answers: answers, Via: viaFrom(r, ""), Findings: req.Findings})
+	ids, notes := req.Findings.Split()
+	item, err := h.service.RetryOn(r.Context(), r.PathValue("id"), RetryInput{Answers: answers, Via: viaFrom(r, ""), Findings: ids, FindingNotes: notes})
 	h.respondTransition(w, item, err)
 }
 

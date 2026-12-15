@@ -124,7 +124,11 @@ func printMatched(w io.Writer, ms []qa.Match) {
 			if m.Option != "" {
 				opt = " (" + m.Option + ")"
 			}
-			_, _ = fmt.Fprintf(w, "answered question %d%s\n", m.N, opt)
+			who := ""
+			if m.Asked != "" {
+				who = " of " + m.Asked
+			}
+			_, _ = fmt.Fprintf(w, "answered question %d%s%s\n", m.N, who, opt)
 		case m.General:
 			_, _ = fmt.Fprintf(w, "answer to the round's questions: %s\n", m.Line)
 		}

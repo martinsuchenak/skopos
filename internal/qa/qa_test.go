@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,13 +172,13 @@ func TestPrepareStructuredAndSkipped(t *testing.T) {
 }
 
 // A later set from the same asker and label supersedes; another label
-// (a plan group's other candidate) doesn't. With several open sets a bare
-// number links nothing; a label picks the set.
+// (a plan group's other candidate) doesn't. With several open sets a label
+// picks the set; the unnumbered rest is general to both.
 func TestSupersedeAndLabels(t *testing.T) {
 	s, _ := testService(t)
 	ask(t, s, AskerPlanner, "a@claude", itemtext.Question{Text: "A1?"})
 	ask(t, s, AskerPlanner, "b@codex", itemtext.Question{Text: "B1?", Options: []string{"x", "y"}})
-	p, err := s.Prepare(alex(), "it", "ws", ActionApprove, AnswersInput{Text: "1) bare\nb@codex 1) y"}, false)
+	p, err := s.Prepare(alex(), "it", "ws", ActionApprove, AnswersInput{Text: "bare words\nb@codex 1) y"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,5 +515,75 @@ func TestCSVCells(t *testing.T) {
 				t.Errorf("item_title: %q", got[i])
 			}
 		}
+	}
+}
+
+func askOn(t *testing.T, s *Service, label, revision string, qs ...itemtext.Question) *Set {
+	t.Helper()
+	set, err := s.Ask(context.Background(), AskInput{WorkspaceID: "ws", ItemID: "it", RunID: "run-" + label, Asker: AskerPlanner, Label: label,
+		Stage: "plan", SubjectKind: SubjectPlanRevision, Subject: revision + "+base", Questions: qs})
+	if err != nil || set == nil {
+		t.Fatalf("ask: %v", err)
+	}
+	return set
+}
+
+// Two candidates each ask a question 1. A bare "1) a" could be either: it
+// is refused (in answers and in notes alike), never kept as notes while
+// both questions are recorded as skipped. Approving one candidate makes
+// its set the one a bare number answers; a number only one set has needs
+// no label; the skipped questions are reported with whose they are.
+func TestAmbiguousNumbersAndCandidateSet(t *testing.T) {
+	s, _ := testService(t)
+	askOn(t, s, "codex-sol", "rev-a", itemtext.Question{Text: "Fetch or send?", Options: []string{"fetch", "send"}})
+	askOn(t, s, "solve@claude", "rev-b", itemtext.Question{Text: "Gate it?", Options: []string{"gate", "leave"}},
+		itemtext.Question{Text: "Docs too?"})
+
+	for _, in := range []AnswersInput{{Text: "1) a"}, {Notes: "1) a"}, {Notes: "1) a", Revision: "rev-synthesis"}} {
+		_, err := s.Prepare(alex(), "it", "ws", ActionApprove, in, true)
+		if !errors.Is(err, ErrAmbiguous) || !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("%+v: an ambiguous number must be refused: %v", in, err)
+		}
+		for _, want := range []string{"codex-sol", "solve@claude", "“codex-sol 1) …”", "To codex-sol:"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refusal says how to name the set (%q): %v", want, err)
+			}
+		}
+	}
+
+	// A numbered note that picks no option stays a note: nothing refused,
+	// nothing matched.
+	if p, err := s.Prepare(alex(), "it", "ws", ActionApprove, AnswersInput{Notes: "1. keep the old endpoint"}, false); err != nil || len(p.Matches) != 0 {
+		t.Fatalf("a plain numbered note: %+v %v", p, err)
+	}
+	// Both questions 1 answered by id: the same "1) a" in the notes is no
+	// longer ambiguous.
+	sets, _ := s.Item(alex(), "it")
+	var byIDs []AnswerItem
+	for _, st := range sets {
+		byIDs = append(byIDs, AnswerItem{QuestionID: st.Questions[0].ID, Option: "b"})
+	}
+	if _, err := s.Prepare(alex(), "it", "ws", ActionApprove, AnswersInput{Items: byIDs, Notes: "1) a"}, false); err != nil {
+		t.Fatalf("answered by id, the note is not ambiguous: %v", err)
+	}
+
+	// Approving solve@claude's candidate: "1) a" is its question 1; a
+	// number only one set has ("2) yes") needs no label either.
+	p, err := s.Prepare(alex(), "it", "ws", ActionApprove, AnswersInput{Notes: "1) a\n2) yes", Revision: "rev-b"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Matches) != 2 || p.Matches[0].Asked != "solve@claude" || p.Matches[0].Option != "a" || p.Matches[1].N != 2 {
+		t.Fatalf("matches: %+v", p.Matches)
+	}
+	if len(p.Skipped) != 1 || p.Skipped[0].Asked != "codex-sol" || p.Skipped[0].N != 1 {
+		t.Fatalf("the other candidate's question is reported as skipped: %+v", p.Skipped)
+	}
+	if err := s.Commit(alex(), p, "", "slack"); err != nil {
+		t.Fatal(err)
+	}
+	got := stateOf(t, s)
+	if got["Gate it?"] != StateAnswered || got["Docs too?"] != StateAnswered || got["Fetch or send?"] != StateSkipped {
+		t.Fatalf("states: %v", got)
 	}
 }

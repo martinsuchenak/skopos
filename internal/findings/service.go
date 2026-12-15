@@ -268,11 +268,13 @@ type Entry struct {
 	State    string `json:"state"`
 	// Claim: the implementer's newest word on it ("fixed" or "not_fixed")
 	// with its note; ReviewNote: why the newest review found it still open;
-	// WaiveNote: the approver's note when they accepted it.
+	// WaiveNote: the approver's note when they accepted it; SendNote: what
+	// the approver said about it when they last sent it back.
 	Claim      string `json:"claim,omitempty"`
 	ClaimNote  string `json:"claim_note,omitempty"`
 	ReviewNote string `json:"review_note,omitempty"`
 	WaiveNote  string `json:"waive_note,omitempty"`
+	SendNote   string `json:"send_note,omitempty"`
 }
 
 // View is the part of an item's record a run acts on.
@@ -291,6 +293,7 @@ type View struct {
 func entry(f Finding) Entry {
 	e := Entry{ID: f.ID, Severity: f.Severity, Text: f.Text, File: f.File, By: f.By(), HeadSHA: f.HeadSHA, State: f.State}
 	e.Claim, e.ClaimNote, e.ReviewNote, e.WaiveNote = f.standing()
+	e.SendNote = strings.Join(strings.Fields(f.SendNote()), " ") // one line in a prompt's list
 	if f.State != StateWaived {
 		e.WaiveNote = ""
 	}
@@ -424,7 +427,9 @@ func (s *Service) Check(ctx context.Context, itemID string, ids []string) error 
 
 // SendBack records that the approver wants the findings fixed: each is
 // followed up from here on, whoever raised it and whatever its state was.
-func (s *Service) SendBack(ctx context.Context, itemID string, ids []string, who Who) ([]Finding, error) {
+// notes (by finding id, optional) is what the approver says about one of
+// them; it goes with that finding to the implementer and the next check.
+func (s *Service) SendBack(ctx context.Context, itemID string, ids []string, notes map[string]string, who Who) ([]Finding, error) {
 	fs, err := s.resolve(ctx, itemID, ids)
 	if err != nil || len(fs) == 0 {
 		return nil, err
@@ -433,7 +438,7 @@ func (s *Service) SendBack(ctx context.Context, itemID string, ids []string, who
 	us := make([]Update, 0, len(fs))
 	for _, f := range fs {
 		us = append(us, Update{ID: s.newID(), FindingID: f.ID, WorkspaceID: f.WorkspaceID, ItemID: f.ItemID,
-			Kind: KindSentBack, Actor: who.Actor, ActorKeyID: who.KeyID, Via: who.Via, CreatedAt: now})
+			Kind: KindSentBack, Note: clip(notes[f.ID], MaxNote), Actor: who.Actor, ActorKeyID: who.KeyID, Via: who.Via, CreatedAt: now})
 	}
 	if err := s.st.InsertUpdates(ctx, us); err != nil {
 		return nil, err

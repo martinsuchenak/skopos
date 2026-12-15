@@ -225,7 +225,10 @@ type Prepared struct {
 	Action      string
 	Markdown    string
 	Matches     []Match
-	rows        []Answer
+	// Skipped: the open questions the gate leaves unanswered (recorded as
+	// skipped), so the reply can say so.
+	Skipped []Match
+	rows    []Answer
 }
 
 // Prepare reads an action's answers against the item's open questions.
@@ -297,7 +300,10 @@ func (s *Service) Prepare(ctx context.Context, itemID, workspaceID, action strin
 			p.Markdown = t
 			p.rows = append(p.rows, Answer{Kind: KindGeneral, Text: t})
 		} else {
-			m := matchText(open, t, false)
+			m, err := matchText(open, t, matchOpts{preferred: preferredSet(open, in.Revision), answered: byID(linked)})
+			if err != nil {
+				return nil, err
+			}
 			linked = appendNew(linked, m.answers) // an answer by id wins
 			p.Matches = append(p.Matches, m.report...)
 			for id, g := range m.general {
@@ -309,7 +315,10 @@ func (s *Service) Prepare(ctx context.Context, itemID, workspaceID, action strin
 	// answer open questions are answers; the rest stays notes, never a
 	// general answer.
 	if t := strings.TrimSpace(in.Notes); t != "" && len(open) > 0 {
-		m := matchText(open, t, true)
+		m, err := matchText(open, t, matchOpts{notes: true, preferred: preferredSet(open, in.Revision), answered: byID(linked)})
+		if err != nil {
+			return nil, err
+		}
 		linked = appendNew(linked, m.answers)
 		p.Matches = append(p.Matches, m.report...)
 	}
@@ -329,6 +338,7 @@ func (s *Service) Prepare(ctx context.Context, itemID, workspaceID, action strin
 			for _, q := range st.Questions {
 				if q.State == StateOpen && !answered[q.ID] {
 					p.rows = append(p.rows, Answer{Kind: KindSkipped, QuestionID: q.ID, SetID: st.ID})
+					p.Skipped = append(p.Skipped, Match{QuestionID: q.ID, SetID: st.ID, N: q.N, Asked: st.Asked()})
 				}
 			}
 		}
@@ -337,6 +347,29 @@ func (s *Service) Prepare(ctx context.Context, itemID, workspaceID, action strin
 		p.Markdown = renderAnswers(sets, linked, general)
 	}
 	return p, nil
+}
+
+// byID is the set of questions answers name.
+func byID(as []Answer) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range as {
+		out[a.QuestionID] = true
+	}
+	return out
+}
+
+// preferredSet is the open set a planner asked about the plan revision an
+// action approves ("" when none: a synthesis asks nothing of its own).
+func preferredSet(open []Set, revision string) string {
+	if revision == "" {
+		return ""
+	}
+	for _, st := range open {
+		if st.SubjectKind == SubjectPlanRevision && strings.HasPrefix(st.Subject, revision+"+") {
+			return st.ID
+		}
+	}
+	return ""
 }
 
 // appendNew adds the answers to questions not answered yet.

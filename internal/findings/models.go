@@ -246,6 +246,18 @@ func (f Finding) standing() (claim, claimNote, reviewNote, waiveNote string) {
 	return claim, claimNote, reviewNote, waiveNote
 }
 
+// SendNote is what the approver said about the finding when they last sent
+// it back ("" when they said nothing, or never sent it back).
+func (f Finding) SendNote() string {
+	note := ""
+	for _, u := range f.Updates {
+		if u.Kind == KindSentBack {
+			note = u.Note
+		}
+	}
+	return note
+}
+
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= n {

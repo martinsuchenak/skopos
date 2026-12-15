@@ -186,7 +186,7 @@ type TextRow = { key: string; ic: string; text: string; more?: MoreRow[] };
 // The item's record of review findings (GET /api/inbox/{id}/findings).
 type FindingUpdate = { id: string; kind: string; note?: string; run_id?: string; actor?: string; created_at: string };
 type FindingRec = { id: string; source?: string; run_id: string; stage: string; runner?: string; focus?: string; head_sha?: string; severity: string; text: string; file?: string; state: string; tracked: boolean; sent_back: boolean; updates: FindingUpdate[] };
-type FindingRow = { key: string; id: string; severity: string; tone: string; text: string; meta: string; notes: string[]; canSend: boolean; picked: boolean; canWaive: boolean; waiving: boolean };
+type FindingRow = { key: string; id: string; severity: string; tone: string; text: string; meta: string; notes: string[]; canSend: boolean; picked: boolean; noteable: boolean; canWaive: boolean; waiving: boolean };
 // One planning round of an item (GET /api/inbox/{id}/plans): every planner's
 // plan in full, the comparison and the synthesis.
 type PlanDocView = { kind: string; label?: string; title: string; revision_id?: string; html: string; questions_html?: string };
@@ -397,6 +397,9 @@ const appState = () => ({
   // ('request-changes', 'retry', or '' when none does or the key may not).
   previewFindingsSend: '',
   findingPicks: {} as Record<string, boolean>,
+  // The approver's note on one finding sent back (by finding id): it goes
+  // with that finding to the implementer and the next check.
+  findingSendNotes: {} as Record<string, string>,
   // Groups the approver folded or unfolded by hand (by group id).
   findingFold: {} as Record<string, boolean>,
   waive: { id: '', note: '', busy: false },
@@ -1502,6 +1505,7 @@ const appState = () => ({
     workRead = {};
     this.previewFindingsSend = '';
     this.findingPicks = {};
+    this.findingSendNotes = {};
     this.findingFold = {};
     this.waive = { id: '', note: '', busy: false };
     this.injectPreviewContent();
@@ -1842,7 +1846,7 @@ const appState = () => ({
     if (st === this.previewStatusSeen) return;
     // The item moved on: ticks and a half-made waive were for the gate it
     // left.
-    if (this.previewStatusSeen) { this.findingPicks = {}; this.waive = { id: '', note: '', busy: false }; }
+    if (this.previewStatusSeen) { this.findingPicks = {}; this.findingSendNotes = {}; this.waive = { id: '', note: '', busy: false }; }
     this.previewStatusSeen = st;
     this.previewDescOpen = ['open', 'in_progress', 'queued', 'planning', 'awaiting_approval', 'converted'].includes(st);
     this.previewRunsOpen = false;
@@ -1955,7 +1959,7 @@ const appState = () => ({
     if (!item || !this.answersReady()) return;
     if (await this.postWorkflowAction(item.id, 'answers', { answers: this.answerItems() }, 'Answers saved')) this.answersSavedFor = item.id;
   },
-  hasWorkflowInput(): boolean { return this.workflowNote.trim().length > 0 || this.answerItems().length > 0 || this.pickedFindings().length > 0; },
+  hasWorkflowInput(): boolean { return this.workflowNote.trim().length > 0 || this.answerItems().length > 0 || this.findingsToSend().length > 0; },
   async copyItemId() {
     const item = this.previewItem;
     if (!item) return;
@@ -3278,7 +3282,7 @@ const appState = () => ({
     const note = (u: FindingUpdate) => (u.note ? ': ' + u.note : '');
     return (f.updates || []).map((u: FindingUpdate) => {
       switch (u.kind) {
-        case 'sent_back': return 'Sent back to be fixed' + (u.actor ? ' by ' + u.actor : '');
+        case 'sent_back': return 'Sent back to be fixed' + (u.actor ? ' by ' + u.actor : '') + note(u);
         case 'waived': return 'Waived' + (u.actor ? ' by ' + u.actor : '') + note(u);
         case 'fixed': return 'The implementer says fixed' + note(u);
         case 'not_fixed': return 'The implementer left it' + note(u);
@@ -3329,14 +3333,17 @@ const appState = () => ({
         const waiving = this.waive.id === f.id;
         const canSend = this.findingTickable(f);
         const picked = canSend && !!this.findingPicks[f.id];
+        // A note goes with a finding the action sends: a ticked one, or an
+        // open or still-open one (those go back by themselves).
+        const noteable = this.findingsSendable() && (picked || this.findingGoesBack(f));
         return {
-          key: f.id + '|' + f.state + '|' + (f.updates || []).length + '|' + (waiving ? 'w' : '') + (picked ? 'p' : ''),
+          key: f.id + '|' + f.state + '|' + (f.updates || []).length + '|' + (waiving ? 'w' : '') + (picked ? 'p' : '') + (noteable ? 'n' : ''),
           id: f.id, severity: f.severity, tone: this.toneOf('severity', f.severity), text: f.text,
           meta: [this.findingBy(f), f.head_sha ? 'on ' + this.shortSha(f.head_sha) : '', f.file || ''].filter(Boolean).join(' · '),
           notes: this.findingNotes(f),
           // Open and still-open ones go back by themselves; the rest go
           // back only when ticked (a waived one: that undoes the waive).
-          canSend, picked,
+          canSend, picked, noteable,
           canWaive: approver && f.state !== 'waived' && f.state !== 'addressed', waiving,
         };
       });
@@ -3365,9 +3372,32 @@ const appState = () => ({
   pickedFindings(): string[] {
     return this.previewFindings.filter((f: FindingRec) => this.findingPicks[f.id] && this.findingTickable(f)).map((f: FindingRec) => f.id);
   },
+  // Open and still-open findings go back to the implementer without a tick.
+  findingGoesBack(f: FindingRec): boolean { return f.state === 'open' || f.state === 'still_open'; },
+  findingSendNote(id: string): string { return this.findingSendNotes[id] || ''; },
+  setFindingSendNote(id: string, v: string) { this.findingSendNotes = { ...this.findingSendNotes, [id]: v }; },
+  // What the action sends as findings: the ticked ones, and the open or
+  // still-open ones the approver wrote a note on (they go back anyway; the
+  // note is what is new). An entry is the id, or {id, note} with a note.
+  findingsToSend(): (string | { id: string; note: string })[] {
+    if (!this.findingsSendable()) return [];
+    const picked = this.pickedFindings();
+    const out: (string | { id: string; note: string })[] = [];
+    for (const f of this.previewFindings as FindingRec[]) {
+      const note = this.findingSendNote(f.id).trim();
+      if (picked.includes(f.id)) out.push(note ? { id: f.id, note } : f.id);
+      else if (note && this.findingGoesBack(f)) out.push({ id: f.id, note });
+    }
+    return out;
+  },
   pickedFindingsText(): string {
+    const sent = this.findingsToSend();
     const n = this.pickedFindings().length;
-    return n ? this.plural(n, 'finding') + ' ticked: sent back to be fixed with ' + (this.previewFindingsSend === 'retry' ? 'Retry' : 'Request changes') : '';
+    const noted = sent.filter(x => typeof x !== 'string').length;
+    const parts: string[] = [];
+    if (n) parts.push(this.plural(n, 'finding') + ' ticked');
+    if (noted) parts.push(this.plural(noted, 'note') + ' on findings');
+    return parts.length ? parts.join(', ') + ': sent with ' + (this.previewFindingsSend === 'retry' ? 'Retry' : 'Request changes') : '';
   },
   startWaive(id: string) { this.waive = { id, note: '', busy: false }; },
   cancelWaive() { this.waive = { id: '', note: '', busy: false }; },
@@ -3598,6 +3628,7 @@ const appState = () => ({
     this.workflowReason = '';
     this.questionAnswers = {};
     this.findingPicks = {};
+    this.findingSendNotes = {};
     await this.fetchInbox();
     await this.reloadPreview();
     return true;
@@ -3618,7 +3649,7 @@ const appState = () => ({
   requestChangesInboxItem(id: string) {
     if (!this.hasWorkflowInput()) return;
     const body: Record<string, unknown> = { notes: this.workflowNote, answers: this.answerItems() };
-    if (this.pickedFindings().length) body.findings = this.pickedFindings();
+    if (this.findingsToSend().length) body.findings = this.findingsToSend();
     this.postWorkflowAction(id, 'request-changes', body, 'Change requested');
   },
   // Retry: the answers by question id, and the note as free text (read
@@ -3626,7 +3657,7 @@ const appState = () => ({
   retryInboxItem(id: string) {
     if (!this.hasWorkflowInput() && !this.savedAnswers()) return;
     const body: Record<string, unknown> = { answers: this.answerItems(), answer: this.workflowNote.trim() };
-    if (this.pickedFindings().length) body.findings = this.pickedFindings();
+    if (this.findingsToSend().length) body.findings = this.findingsToSend();
     this.postWorkflowAction(id, 'retry', body, 'Requeued');
   },
   markDoneInboxItem(id: string) { const head = this.reviewHead(); if (head) this.postWorkflowAction(id, 'mark-done', { head_sha: head }, 'Marked done'); },

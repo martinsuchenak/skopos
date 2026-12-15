@@ -2111,6 +2111,7 @@
                                                     <template x-for="(n, ni) in f.notes" :key="f.key + '|n' + ni">
                                                         <p class="text-xs text-zinc-400" x-text="n"></p>
                                                     </template>
+                                                    <input type="text" x-show="f.noteable" maxlength="1000" class="fld-sm mt-1 w-full" :value="findingSendNote(f.id)" @input="setFindingSendNote(f.id, $event.target.value)" placeholder="Note on this one for the implementer (optional)" :aria-label="'Note for the implementer on this finding: ' + f.text" />
                                                     <div x-show="f.waiving" class="mt-1 flex flex-wrap items-center gap-2">
                                                         <input type="text" class="fld-sm min-w-0 flex-1" :value="waive.note" @input="setWaiveNote($event.target.value)" :placeholder="waiveNotePlaceholder()" :aria-label="'Why this finding is accepted: ' + f.text" />
                                                         <button type="button" class="btn btn-xs btn-ghost btn-warn" @click.stop="confirmWaive()" :disabled="waiveNotReady()">Waive it</button>

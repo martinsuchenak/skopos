@@ -182,7 +182,7 @@ func TestPanelAndSentBackFindings(t *testing.T) {
 	if err := s.Check(ctx, item, []string{"f-so", "missing"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an id the item does not have is refused: %v", err)
 	}
-	if _, err := s.SendBack(ctx, item, []string{"f-so", "f-so", " "}, Who{Actor: "alex", Via: "dashboard"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{"f-so", "f-so", " "}, nil, Who{Actor: "alex", Via: "dashboard"}); err != nil {
 		t.Fatal(err)
 	}
 	fs, _ := s.Item(ctx, item)
@@ -260,7 +260,7 @@ func TestWaive(t *testing.T) {
 	if got := states(t, s); got["f1"] != StateWaived {
 		t.Fatalf("still waived: %v", got)
 	}
-	if _, err := s.SendBack(ctx, item, []string{"f1"}, Who{Actor: "alex"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{"f1"}, nil, Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := states(t, s); got["f1"] != StateOpen {
@@ -329,7 +329,7 @@ func TestImport(t *testing.T) {
 			old = f.ID
 		}
 	}
-	if _, err := s.SendBack(ctx, item, []string{old}, Who{Actor: "alex"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{old}, nil, Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
 	fs, _ = s.Item(ctx, item)
@@ -501,7 +501,7 @@ func TestSameCommitDisagreement(t *testing.T) {
 	s, sqlDB := testService(t)
 	ctx := context.Background()
 	report(t, s, sqlDB, run("so1", "second_opinion", "codex", ""), []NewFinding{{ID: "f-r", Severity: "blocking", Text: "race"}}, nil)
-	if _, err := s.SendBack(ctx, item, []string{"f-r"}, Who{Actor: "alex"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{"f-r"}, nil, Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
 	rev := run("rev2", "review", "claude", "")
@@ -536,7 +536,7 @@ func TestStandingNotes(t *testing.T) {
 		t.Fatalf("round two's claim does not stand: %+v", e)
 	}
 	report(t, s, sqlDB, run("rev3", "review", "claude", ""), nil, []Answer{{ID: "f1", Status: "addressed"}})
-	if _, err := s.SendBack(ctx, item, []string{"f1"}, Who{Actor: "alex"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{"f1"}, nil, Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
 	v, _ = s.ForRun(ctx, run("impl4", "implement", "claude", ""), Round{})
@@ -546,7 +546,7 @@ func TestStandingNotes(t *testing.T) {
 	if _, err := s.Waive(ctx, item, "f1", "accepted", Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SendBack(ctx, item, []string{"f1"}, Who{Actor: "alex"}); err != nil {
+	if _, err := s.SendBack(ctx, item, []string{"f1"}, nil, Who{Actor: "alex"}); err != nil {
 		t.Fatal(err)
 	}
 	v, _ = s.ForRun(ctx, run("impl5", "implement", "claude", ""), Round{})
@@ -638,5 +638,40 @@ func TestSilenceSettlesOnlyForAWorkerThatCannotAnswer(t *testing.T) {
 	reportIn(t, s, sqlDB, run("rev4", "review", "claude", ""), Round{}, nil, nil, true)
 	if got := states(t, s); got["f-b"] != StateOpen {
 		t.Fatalf("a finding the implementer did not fix was settled by silence: %v", got)
+	}
+}
+
+// The approver's note on one finding sent back goes with that finding to
+// the implementer and to the review that checks it again, on one line; a
+// later send-back without a note leaves none standing.
+func TestSendBackNote(t *testing.T) {
+	s, sqlDB := testService(t)
+	ctx := context.Background()
+	report(t, s, sqlDB, run("rev1", "review", "claude", ""), []NewFinding{
+		{ID: "f1", Severity: "nit", Text: "rename it"}, {ID: "f2", Severity: "nit", Text: "add a comment"}}, nil)
+	if _, err := s.SendBack(ctx, item, []string{"f1", "f2"}, map[string]string{"f1": "  call it\n loadAccessible  "}, Who{Actor: "alex"}); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.ForRun(ctx, run("impl2", "implement", "claude", ""), Round{})
+	notes := map[string]string{}
+	for _, e := range v.Fix {
+		notes[e.ID] = e.SendNote
+	}
+	if notes["f1"] != "call it loadAccessible" || notes["f2"] != "" {
+		t.Fatalf("send notes: %v", notes)
+	}
+	report(t, s, sqlDB, run("impl2", "implement", "claude", ""), nil, []Answer{{ID: "f1", Status: "fixed"}})
+	v, _ = s.ForRun(ctx, run("rev3", "review", "claude", ""), Round{})
+	if len(v.Check) == 0 || v.Check[0].SendNote != "call it loadAccessible" {
+		t.Fatalf("the review checking it reads the note: %+v", v.Check)
+	}
+	if _, err := s.SendBack(ctx, item, []string{"f1"}, nil, Who{Actor: "alex"}); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = s.ForRun(ctx, run("impl4", "implement", "claude", ""), Round{})
+	for _, e := range v.Fix {
+		if e.ID == "f1" && e.SendNote != "" {
+			t.Fatalf("a later send-back without a note leaves none: %+v", e)
+		}
 	}
 }
