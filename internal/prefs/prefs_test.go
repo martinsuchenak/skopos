@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -199,11 +200,17 @@ func TestRecordKeepsOnlyEvidencedCandidates(t *testing.T) {
 }
 
 // seed records one candidate of ann's in ws with the scope given.
+// seedSeq keeps seeded distils apart: a distil's start is unique per
+// workspace and person, and two starts taken from the clock can meet.
+var seedSeq atomic.Int64
+
 func seed(t *testing.T, s *Service, conn *sql.DB, scope, text string) string {
 	t.Helper()
-	from := time.Now().Add(-time.Hour)
+	// Strictly later than any earlier seed's start: the clock never goes
+	// back, and each call adds a second more.
+	from := time.Now().Add(-time.Hour).Add(time.Duration(seedSeq.Add(1)) * time.Second)
 	c := capture(t, conn, "ann", "ws", "x", from.Add(time.Minute))
-	run := distilFor(t, s, "ws", "ann", from.Add(time.Duration(len(text))*time.Millisecond))
+	run := distilFor(t, s, "ws", "ann", from)
 	record(t, s, conn, run, Result{Summary: "s", Candidates: []Candidate{{Text: text, Scope: scope, Evidence: []string{"capture:" + c}}}})
 	var id string
 	if err := conn.QueryRow(`SELECT id FROM preferences WHERE text = ?`, text).Scan(&id); err != nil {
