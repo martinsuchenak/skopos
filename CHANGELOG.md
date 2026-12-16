@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.57.0] — 2026-12-16
+
+### Added
+
+- The apply dialog shows a watcher proposal's change as a line diff of the
+  settings now against after: line numbers on both sides, removed and added
+  lines marked, unchanged stretches folded (**Show every line** unfolds
+  them).
+- An accepted proposal keeps the value it applied, shown as **What was
+  applied** (marked when it was edited before applying); the API returns it
+  as the decision's `applied`, with `edited`.
+
 ## [0.56.0] — 2026-12-16
 
 ### Added
