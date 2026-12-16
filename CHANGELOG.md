@@ -4,6 +4,40 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.56.0] — 2026-12-16
+
+### Added
+
+- **Accept and apply a watcher proposal.** A proposal for a focus brief,
+  a workspace config field or the pipeline may carry the change itself.
+  **Review & apply** shows the settings now and after the change, where
+  each one comes from today and what the server's checks say; you may edit
+  the change, then **Accept & apply** saves it through the same checks and
+  permissions as the Settings dialog (config needs the admin permission).
+  The decision records what was applied, and the edit when there was one.
+  A change to settings saved after the watcher read them is marked, and an
+  accept is refused when the settings changed since you looked. Applying
+  never gives a workspace its first config of its own. **Accept without
+  applying** records the decision only. API: `POST
+  /api/watch/proposals/{id}/preview`, then `…/accept` with `apply` and the
+  preview's `token`.
+- **Setting up a new workspace.** A workspace with no config and no
+  pipeline stages has a **Setup** tab in its Settings dialog, which opens
+  on it. Its config is proposed from the repository: an idle worker that
+  has a clone reads origin's default branch (no checkout, nothing run), or
+  `skopos workspace config propose --send` sends it from your checkout.
+  Its pipeline is proposed from what the workers serving it offer under
+  its runner policy: implement and plan on one runner, review on another
+  provider when one is allowed, QA only when the repository has end-to-end
+  tests, a second opinion on a third provider, and the code index when a
+  worker can keep it. Each proposal says why and is applied like a
+  watcher's; **Apply ticked** applies several in turn, and kits, setup and
+  checks are always applied on their own. API: `GET|POST
+  /api/workspaces/{id}/setup`; workers take probes at `POST
+  /api/workers/{id}/setup-probes` (worker keys only).
+- `skopos workspace config propose` lists what the repository has for
+  end-to-end testing.
+
 ## [0.55.0] — 2026-12-15
 
 ### Added
