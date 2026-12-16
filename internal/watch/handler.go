@@ -78,6 +78,36 @@ func (h *Handler) Period(w http.ResponseWriter, r *http.Request) {
 	rest.RespondJSON(w, http.StatusCreated, map[string]any{"run_id": run.ID, "runner": run.Runner, "item_id": run.ItemID})
 }
 
+// RefreshList handles GET /api/watch/refresh?workspace_id=: the items
+// whose open proposals have no value yet.
+func (h *Handler) RefreshList(w http.ResponseWriter, r *http.Request) {
+	items, err := h.service.RefreshList(r.Context(), r.URL.Query().Get("workspace_id"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// Refresh handles POST /api/watch/refresh: a watch of each of those items,
+// asked to propose them again with their value.
+func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+		Runner      string `json:"runner"`
+	}
+	if err := rest.DecodeJSON(w, r, &req); err != nil {
+		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	res, err := h.service.Refresh(r.Context(), req.WorkspaceID, req.Runner, rest.Via(r))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, res)
+}
+
 // Item handles GET /api/inbox/{id}/watch: the watcher's runs,
 // observations and proposals for an item.
 func (h *Handler) Item(w http.ResponseWriter, r *http.Request) {

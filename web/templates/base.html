@@ -975,6 +975,10 @@
                     <div class="card p-3"><dt class="text-[11px] uppercase tracking-wide text-zinc-500">Dismissed</dt><dd class="text-lg" x-text="watcherCount('dismissed')"></dd></div>
                 </dl>
                 <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Proposals</h3>
+                <div x-show="refreshText()" class="notice tone-info mb-3 flex flex-wrap items-center gap-2">
+                    <p class="flex-1 text-sm" x-text="refreshText()"></p>
+                    <button type="button" x-show="canApprove() && refreshWaiting().length > 0" @click="refreshProposals()" @blur="watcher.refreshArmed = false" :disabled="watchBusy" class="btn btn-sm" x-text="refreshLabel()"></button>
+                </div>
                 <p x-show="watcher.loading && watcher.proposals.length === 0" class="empty-state" role="status">Loading…</p>
                 <p x-show="!watcher.loading && watcherWorkspace() && watcherGroups().length === 0" class="empty-state">No proposals here.</p>
                 <ul class="space-y-3" x-show="watcherGroups().length > 0" aria-label="Proposals">

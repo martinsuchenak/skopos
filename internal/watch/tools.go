@@ -60,6 +60,10 @@ type RecordView struct {
 	// briefs now — a proposal's value is written against it (watch_record
 	// only; what the run read is kept, so a proposal's base is known).
 	Settings *Snapshot `json:"settings,omitempty"`
+	// ToValue: the item's open brief, config and pipeline proposals made
+	// without a value (before proposals carried the change). The watch
+	// proposes each again with its value, same_as the old one (refresh.go).
+	ToValue []Proposal `json:"to_value,omitempty"`
 }
 
 // EarlierWatch is one finished watch of the item, oldest first.
@@ -120,6 +124,9 @@ func (s *Service) itemRecord(ctx context.Context, itemID, skipRun string) (*Reco
 		WHERE item_id = ? AND stage = ? AND status = 'succeeded' AND id <> ?
 		ORDER BY created_at, id`, itemID, runs.StageWatch, skipRun)
 	if err != nil {
+		return nil, err
+	}
+	if v.ToValue, err = s.toValue(ctx, itemID); err != nil {
 		return nil, err
 	}
 	return v, nil

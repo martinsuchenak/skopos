@@ -3288,6 +3288,64 @@ paths:
         "403": { description: Not allowed }
         "404": { description: Not found }
         "409": { description: Not confirmed }
+  /api/watch/refresh:
+    get:
+      summary: Items whose open proposals have no value yet
+      description: "The workspace's closed work items with open brief, config or pipeline proposals that carry no value (made before proposals carried their change) and that no proposal with a value repeats yet. watching = a watch of the item is queued or running. Any key with the workspace in scope."
+      operationId: watchRefreshList
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: workspace_id, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        item_id: { type: string }
+                        item_title: { type: string }
+                        proposals: { type: integer }
+                        watching: { type: boolean }
+        "403": { description: Out of scope }
+    post:
+      summary: Watch those items again to give their proposals a value (approver)
+      description: "Queues a watch of each item the GET lists (at most 50, items being watched left out), on runner or the workspace's watch runner. The watch is given the item's proposals without a value (watch_record's to_value) and proposes each again with its value, naming the old one in same_as; accepting the new one decides the old one with it. The watch mode and the day's budget do not apply. Each watch is audited as watch.run, the refresh as watch.refresh."
+      operationId: watchRefresh
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace_id]
+              properties:
+                workspace_id: { type: string }
+                runner: { type: string, description: "The runner; empty = watch.runner, else the workspace's first review runner" }
+      responses:
+        "200":
+          description: What was queued and what was left
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued:
+                    type: array
+                    items: { type: object, properties: { item_id: { type: string }, run_id: { type: string } } }
+                  skipped:
+                    type: array
+                    items: { type: object, properties: { item_id: { type: string }, reason: { type: string } } }
+        "400": { description: No runner for the watch }
+        "403": { description: Requires the approver permission }
+
   /api/watch/period:
     post:
       summary: Watch the items a workspace closed in the last seven days (approver)

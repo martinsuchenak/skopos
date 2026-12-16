@@ -193,6 +193,8 @@ type SetupProbe = { config?: Record<string, unknown>; why?: Record<string, strin
 type SetupView = { workspace_id: string; set_up: boolean; managed: boolean; item_id?: string; probe?: SetupProbe; probe_source?: string; probed_at?: string; probe_error?: string; notes: string[]; proposals: WatchProposal[]; grants: Record<string, string[]> };
 type WatchObservation = { id: string; run_id: string; kind: string; text: string; evidence?: string[] };
 type WatchRunView = { id: string; status: string; runner: string; summary?: string; fail_reason?: string; cost_usd?: number; created_at: string };
+// An item whose open proposals have no value yet (GET /api/watch/refresh).
+type RefreshItem = { item_id: string; item_title: string; proposals: number; watching?: boolean };
 type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string; outcome_skipped?: string };
 // The watcher's pipeline settings (watch.mode off, or close/outcome/period
 // as a comma list; runner, budget).
@@ -409,7 +411,7 @@ const appState = () => ({
   // The watcher on a closed item: its runs, observations and proposals, a
   // note per proposal for the decision, and the busy flag.
   previewWatch: null as WatchView | null,
-  watcher: { ws: '', state: 'open', loading: false, proposals: [] as WatchProposal[], stats: null as WatchStats | null, months: [] as WatchMonth[] },
+  watcher: { ws: '', state: 'open', loading: false, proposals: [] as WatchProposal[], stats: null as WatchStats | null, months: [] as WatchMonth[], refresh: [] as RefreshItem[], refreshArmed: false },
   watchNotes: {} as Record<string, string>,
   // The apply dialog: a proposal with a value, what accepting it would
   // apply, and the person's edit of the value (text: JSON, or a brief's
@@ -1684,21 +1686,55 @@ const appState = () => ({
       this.notify('Watch of the last seven days queued on ' + out.runner, 'success');
     } finally { this.watchBusy = false; }
   },
-  setWatcherWorkspace(ws: string) { this.watcher.ws = ws; this.fetchWatcher(); },
+  // Proposals made before proposals carried their change: a watch of
+  // their items again, asked to propose them with it (POST
+  // /api/watch/refresh). Two presses: it queues one watch per item.
+  refreshWaiting(): RefreshItem[] { return this.watcher.refresh.filter((r: RefreshItem) => !r.watching); },
+  refreshText(): string {
+    const ready = this.refreshWaiting();
+    const n = ready.reduce((s: number, r: RefreshItem) => s + r.proposals, 0);
+    const busy = this.watcher.refresh.length - ready.length;
+    let t = '';
+    if (ready.length) t = n + (n === 1 ? ' open proposal' : ' open proposals') + ' on ' + ready.length + (ready.length === 1 ? ' item' : ' items') + (n === 1 ? ' was' : ' were') + ' made before proposals carried their change. Refresh watches ' + (ready.length === 1 ? 'that item' : 'those items') + ' again (one watch each) and asks for each proposal again with its change; accepting the new one settles the old one.';
+    if (busy) t += (t ? ' ' : '') + busy + (busy === 1 ? ' item is' : ' items are') + ' being watched for that now.';
+    return t;
+  },
+  refreshLabel(): string {
+    const n = this.refreshWaiting().length;
+    return this.watcher.refreshArmed ? 'Press again to queue ' + n + (n === 1 ? ' watch' : ' watches') : 'Refresh them';
+  },
+  async refreshProposals() {
+    const ws = this.watcherWorkspace();
+    if (!ws || this.watchBusy || this.refreshWaiting().length === 0) return;
+    if (!this.watcher.refreshArmed) { this.watcher.refreshArmed = true; return; }
+    this.watcher.refreshArmed = false;
+    this.watchBusy = true;
+    try {
+      const res = await this.authFetch('/api/watch/refresh', { method: 'POST', body: JSON.stringify({ workspace_id: ws }) });
+      if (!await this.handleBad(res, 'Refresh not queued')) return;
+      const out = (await res.json()) as { queued: unknown[]; skipped: { reason: string }[] };
+      const left = out.skipped.length ? '; ' + out.skipped.length + ' left (' + out.skipped[0].reason + ')' : '';
+      this.notify(out.queued.length + (out.queued.length === 1 ? ' watch' : ' watches') + ' queued' + left, out.queued.length ? 'success' : 'info');
+      await this.fetchWatcher();
+    } finally { this.watchBusy = false; }
+  },
+  setWatcherWorkspace(ws: string) { this.watcher.ws = ws; this.watcher.refreshArmed = false; this.fetchWatcher(); },
   setWatcherState(st: string) { this.watcher.state = st; this.fetchWatcher(); },
   async fetchWatcher() {
     const ws = this.watcherWorkspace();
-    if (!ws) { this.watcher.proposals = []; this.watcher.stats = null; this.watcher.months = []; return; }
+    if (!ws) { this.watcher.proposals = []; this.watcher.stats = null; this.watcher.months = []; this.watcher.refresh = []; return; }
     this.watcher.loading = true;
     try {
       const q = 'workspace_id=' + encodeURIComponent(ws);
       // All states are read: grouping needs the proposals a repeat names.
-      const [pres, sres, bres] = await Promise.all([
+      const [pres, sres, bres, rres] = await Promise.all([
         this.authFetch('/api/watch/proposals?' + q),
         this.authFetch('/api/watch/stats?' + q),
         this.authFetch('/api/watch/baseline?' + q + '&months=6'),
+        this.authFetch('/api/watch/refresh?' + q),
       ]);
       if (ws !== this.watcherWorkspace()) return;
+      this.watcher.refresh = rres.ok ? (((await rres.json()) as { items: RefreshItem[] }).items ?? []) : [];
       this.watcher.proposals = pres.ok ? (((await pres.json()) as { proposals: WatchProposal[] }).proposals ?? []) : [];
       this.watcher.stats = sres.ok ? ((await sres.json()) as WatchStats) : null;
       this.watcher.months = bres.ok ? (((await bres.json()) as { months: WatchMonth[] }).months ?? []) : [];
