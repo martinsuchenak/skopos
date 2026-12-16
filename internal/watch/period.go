@@ -285,7 +285,7 @@ func (s *Service) periodView(ctx context.Context, p *period, runID string) (*Per
 	if len(v.Items) > maxPeriodItems {
 		v.Items, v.ItemsCut = v.Items[:maxPeriodItems], true
 	}
-	open, err := s.proposals(ctx, `WHERE p.workspace_id = ? AND u.kind IS NULL`, p.ws)
+	open, err := s.proposals(ctx, `WHERE p.workspace_id = ? AND u.kind IS NULL`+notSetup, p.ws)
 	if err != nil {
 		return nil, err
 	}

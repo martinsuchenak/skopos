@@ -12,8 +12,9 @@ import (
 
 // watchSchema is the watcher's answer (internal/watch Result). Lists of
 // objects with string fields only: a runner without native structured
-// output has its output checked against it.
-const watchSchema = `{"type":"object","properties":{"summary":{"type":"string"},"observations":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}}}},"proposals":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"name":{"type":"string"},"change":{"type":"string"},"why":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"same_as":{"type":"string"}}}}},"required":["summary"]}`
+// output has its output checked against it. A proposal's value is a JSON
+// document written as a string for the same reason; the server reads it.
+const watchSchema = `{"type":"object","properties":{"summary":{"type":"string"},"observations":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}}}},"proposals":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"name":{"type":"string"},"change":{"type":"string"},"why":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}},"same_as":{"type":"string"},"value":{"type":"string"}}}}},"required":["summary"]}`
 
 // watchResult is what the agent answers; the server checks and stores it.
 type watchResult struct {

@@ -508,9 +508,25 @@ pull request. A proposal changes nothing until you accept it.
   - `config`: a workspace config field.
   - `pipeline`: a stage of the pipeline settings.
 
-  For `brief`, `config` and `pipeline`, Accept only records your decision;
-  you make the change in the settings. The watcher may not propose changes
-  to its own settings.
+  A `brief`, `config` or `pipeline` proposal may carry the change itself
+  (its value: the brief's text, the config fields, the pipeline settings).
+  **Review & apply** shows the settings now and after the change, who sets
+  each field today, and what the server's checks say; you may edit the
+  value, then **Accept & apply** saves it through the same checks as the
+  settings dialog, with your permissions (config needs the admin
+  permission, briefs and the pipeline the approver permission). The
+  decision records what was applied, and the value as edited when you
+  edited it. A change to settings someone saved after the watcher read
+  them is marked and must be looked at again. Applying is refused when it
+  would give a workspace its first config of its own (it would stop taking
+  its workers' files): use the workspace's Setup tab or `skopos workspace
+  config import` for that. A proposal without a value, or **Accept without
+  applying**, only records your decision. The watcher may not propose
+  changes to its own settings.
+
+  The same through the API: `POST /api/watch/proposals/{id}/preview`
+  (optional `value`), then `POST /api/watch/proposals/{id}/accept` with
+  `apply: true` and the preview's `token`.
 - **When it runs.**
   - **By hand:** an approver presses **Run watch** in a closed item's
     preview, or calls `POST /api/inbox/{id}/watch`.

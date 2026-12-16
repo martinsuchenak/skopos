@@ -3401,10 +3401,90 @@ paths:
         "401": { description: Unauthorized }
         "403": { description: Out of scope }
 
+  /api/workspaces/{id}/setup:
+    get:
+      summary: A workspace's setup
+      description: "Whether the workspace is set up (a config of its own or a group's, or a pipeline stage set for it), and its setup proposals: its config from a repository probe and its pipeline from what the workers serving it offer under its runner policy. They are accepted and applied like the watcher's proposals (POST /api/watch/proposals/{id}/preview and …/accept); only these may give a workspace its first config of its own. Any key with the workspace in scope."
+      operationId: getWorkspaceSetup
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The setup, content: { application/json: { schema: { $ref: "#/components/schemas/WorkspaceSetup" } } } }
+        "403": { description: Out of scope }
+    post:
+      summary: Propose a workspace's setup now (approver)
+      description: "Proposes the pipeline from what the fleet offers now and, from the probe in the body or the one on record, the config. Open proposals of an earlier setup are replaced; decided ones stay. Audited as watch.setup."
+      operationId: proposeWorkspaceSetup
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { probe: { type: object, description: "A repository probe (skopos workspace config propose --send): config, why, notes, testing" } } }
+      responses:
+        "200": { description: The setup, content: { application/json: { schema: { $ref: "#/components/schemas/WorkspaceSetup" } } } }
+        "403": { description: Requires the approver permission }
+
+  /api/workers/{id}/setup-probes:
+    post:
+      summary: Probes of repositories the worker is asked for (worker keys)
+      description: "Of the workspaces the worker names (in its key's scope), those not set up with no repository probe yet, leased to the worker for 10 minutes (at most 3). A failed probe is asked for again after a day."
+      operationId: claimSetupProbes
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { workspaces: { type: array, items: { type: string } } } }
+      responses:
+        "200": { description: The probes, content: { application/json: { schema: { type: object, properties: { probes: { type: array, items: { type: object, properties: { workspace_id: { type: string } } } } } } } } }
+        "403": { description: Not a worker key }
+
+  /api/workers/{id}/setup-probes/{workspace}:
+    post:
+      summary: Report a repository probe the worker holds (worker keys)
+      description: "The probe proposes the workspace's setup (audited as watch.setup via worker); error instead says why it failed."
+      operationId: reportSetupProbe
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: workspace, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { probe: { type: object }, error: { type: string } } }
+      responses:
+        "204": { description: Recorded }
+        "403": { description: Not a worker key }
+        "409": { description: The worker does not hold the probe }
+
+  /api/watch/proposals/{id}/preview:
+    post:
+      summary: What accepting a proposal would apply (approver)
+      description: "For a brief, config or pipeline proposal with a value: the settings it sets, what applies to them now and when the watcher proposed it, whether they changed since (stale), the config fields that run commands or widen what an agent may use (grants), whether the save would make the workspace managed, the save's dry run (changed, problems) and whether the caller may make it. Writes nothing. A body with value checks the person's edit instead of the proposal's value. A config change needs the admin permission; one that would make a workspace managed is applied only from its setup."
+      operationId: watchPreview
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { value: { description: "An edit of the value, in the target's shape" } } }
+      responses:
+        "200": { description: "What the accept would apply", content: { application/json: { schema: { $ref: "#/components/schemas/WatchApplyPreview" } } } }
+        "400": { description: "The proposal has no value, or the value cannot be read" }
+        "403": { description: Requires the approver permission }
+        "404": { description: Not found or out of scope }
+
   /api/watch/proposals/{id}/accept:
     post:
       summary: Accept a proposal (approver)
-      description: "A repository proposal opens a new inbox item with the proposal as its brief; other targets are only marked. Its open copies on other items (linked through same_as) are accepted with it. Audited as watch.accept."
+      description: "A repository proposal opens a new inbox item with the proposal as its brief. A brief, config or pipeline proposal with a value is applied through the service that holds the setting, as the caller (their permission, the save's checks and audit entry), unless apply is false; the decision's result names what it became (config:<revision>, brief:<revision>, pipeline). A change that would be refused leaves the proposal open. Without a value the proposal is only marked. Its open copies on other items (linked through same_as) are accepted with it. Audited as watch.accept."
       operationId: watchAccept
       security: [{ BearerAuth: [] }]
       parameters:
@@ -3412,12 +3492,19 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { type: object, properties: { note: { type: string } } }
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+                apply: { type: boolean, description: "false = only mark it; left out = apply when the proposal has a value" }
+                value: { description: "The person's edit of the value (left out = the proposal's)" }
+                token: { type: string, description: "The preview's token: refused (409) when the settings changed since" }
       responses:
         "200": { description: "The proposal, decided", content: { application/json: { schema: { $ref: "#/components/schemas/WatchProposal" } } } }
-        "403": { description: Requires the approver permission }
+        "400": { description: The change would be refused }
+        "403": { description: "Requires the approver permission, or the caller may not make the change (accept with apply false to only mark it)" }
         "404": { description: Not found or out of scope }
-        "409": { description: Already decided }
+        "409": { description: "Already decided, or the settings changed since the preview" }
 
   /api/watch/proposals/{id}/dismiss:
     post:
@@ -5408,6 +5495,38 @@ components:
             via: { type: string }
             note: { type: string }
             created_at: { type: string, format: date-time }
+    WorkspaceSetup:
+      type: object
+      properties:
+        workspace_id: { type: string }
+        set_up: { type: boolean }
+        managed: { type: boolean }
+        item_id: { type: string, description: The hidden item that holds the setup proposals }
+        probe: { type: object, description: The repository probe the config proposals came from }
+        probe_source: { type: string, enum: [worker, sent] }
+        probed_at: { type: string, format: date-time }
+        probe_error: { type: string }
+        notes: { type: array, items: { type: string }, description: What the setup could not choose }
+        proposals: { type: array, items: { $ref: "#/components/schemas/WatchProposal" } }
+    WatchApplyPreview:
+      type: object
+      properties:
+        proposal_id: { type: string }
+        target: { type: string }
+        name: { type: string }
+        sets: { type: array, items: { type: string } }
+        value: { description: What would be applied }
+        current: { description: What applies to the same settings now }
+        base: { description: What applied when the watcher proposed it }
+        sources: { type: object, additionalProperties: { type: string }, description: "Where each current setting comes from (workspace, group:<name>)" }
+        stale: { type: boolean }
+        grants: { type: array, items: { type: string } }
+        makes_managed: { type: boolean }
+        changed: { type: array, items: { type: string } }
+        problems: { type: array, items: { type: string } }
+        can_apply: { type: boolean }
+        cannot_apply: { type: string }
+        token: { type: string }
     WatchProposal:
       type: object
       properties:
@@ -5422,6 +5541,8 @@ components:
         why: { type: string }
         evidence: { type: array, items: { type: string } }
         same_as: { type: string, description: An earlier proposal this one repeats }
+        value: { description: "What accepting applies, in the target's shape: config fields, pipeline settings, or {text} for a brief. None = the person makes the change." }
+        base: { description: "What applied to the same settings when the watcher read them (the server's)" }
         state: { type: string, enum: [open, accepted, dismissed] }
         decision:
           type: object
@@ -5430,7 +5551,7 @@ components:
             actor: { type: string }
             via: { type: string }
             note: { type: string }
-            result: { type: string, description: "The inbox item an accepted repository proposal opened" }
+            result: { type: string, description: "What the accept became: the inbox item a repository proposal opened, or config:<revision>, brief:<revision>, pipeline" }
             created_at: { type: string, format: date-time }
         repeats: { type: array, items: { type: string }, description: Later proposals that repeat this one }
         created_at: { type: string, format: date-time }

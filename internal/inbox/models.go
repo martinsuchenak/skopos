@@ -39,6 +39,10 @@ const KindPeriod = "period"
 // prompts into candidate preferences, internal/prefs) is carried by.
 const KindDistil = "distil"
 
+// KindSetup marks the hidden item that holds a workspace's setup
+// proposals (internal/watch setup.go): done from the start, never listed.
+const KindSetup = "setup"
+
 const (
 	StatusOpen       Status = "open"
 	StatusInProgress Status = "in_progress"

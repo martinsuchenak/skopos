@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -31,6 +32,11 @@ installs its dependencies, the checks its task runner or toolchain defines,
 and for a workspace on github.com the push block. Each field comes with the
 file it was read from.
 
+--send hands the proposal to the server as the workspace's setup instead:
+the dashboard's Set up dialog shows it with the pipeline the server proposes
+from the workers serving the workspace, and each proposal is applied only
+when someone accepts it.
+
 Nothing is saved without --save, and --save adds only the fields neither the
 workspace nor its groups set: it never replaces a field someone chose. Read
 the proposal first: a kit gives the stages' agents its tools and hosts.
@@ -44,6 +50,7 @@ config import), or pass --manage to start the config from the proposal alone.`,
 			&cli.StringFlag{Name: "dir", Usage: "The repository's checkout to read (default: this checkout's top folder)"},
 			&cli.BoolFlag{Name: "save", Usage: "Save the proposed fields nothing sets yet (admin permission)"},
 			&cli.BoolFlag{Name: "manage", Usage: "With --save on a workspace that has no config on the server: start one from the proposal alone (its workers' files are then not read for it)"},
+			&cli.BoolFlag{Name: "send", Usage: "Send the proposal to the server as the workspace's setup, to accept in the dashboard one proposal at a time (approver permission)"},
 		),
 		Run: func(ctx context.Context, cmd *cli.Command) error {
 			ws := workspaceOrDefault(strings.TrimSpace(cmd.GetString("workspace")))
@@ -81,6 +88,23 @@ config import), or pass --manage to start the config from the proposal alone.`,
 				return err
 			}
 			printProposal(ws, dir, p)
+			if cmd.GetBool("send") {
+				if cmd.GetBool("save") {
+					return fmt.Errorf("pass --send or --save, not both")
+				}
+				var v struct {
+					Proposals []json.RawMessage `json:"proposals"`
+					Notes     []string          `json:"notes"`
+				}
+				if err := configCall(ctx, cmd, audit.ViaCLI, http.MethodPost, "/api/workspaces/"+url.PathEscape(ws)+"/setup", map[string]any{"probe": p}, &v); err != nil {
+					return err
+				}
+				fmt.Printf("\nsent: the workspace's setup now has %d proposals (its config from this probe, its pipeline from the workers serving it).\nAccept them in the dashboard: Workspaces, the workspace's Settings, Setup.\n", len(v.Proposals))
+				for _, n := range v.Notes {
+					fmt.Println("  note: " + n)
+				}
+				return nil
+			}
 			if !cmd.GetBool("save") {
 				if len(p.Config.Fields()) > 0 {
 					fmt.Println("\nNothing saved. --save adds the fields neither the workspace nor its groups set.")
@@ -161,6 +185,12 @@ func printProposal(ws, dir string, p *repoprobe.Proposal) {
 		fmt.Printf("\n%s = %s\n", n, plainJSON(fields[n]))
 		for _, why := range p.Why[n] {
 			fmt.Println("    " + why)
+		}
+	}
+	if len(p.Testing) > 0 {
+		fmt.Println("\nend-to-end testing (a QA stage is proposed with --send):")
+		for _, t := range p.Testing {
+			fmt.Println("  - " + t)
 		}
 	}
 	if len(p.Notes) > 0 {

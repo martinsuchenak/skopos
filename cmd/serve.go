@@ -817,6 +817,8 @@ func serveCmd() *cli.Command {
 			// workspace's watch.mode is close.
 			watchService := watch.NewService(sqlDB, inboxService, runsService, pipelineService)
 			watchService.SetAuditRecorder(auditService)
+			watchService.SetStores(configService, pipelineService)
+			watchService.SetSetupSource(pipelineService)
 			watchService.SetReads(watch.Reads{
 				Report: reportService.Build,
 				Log: func(ctx context.Context, runID string, after int64) (*runs.LogPage, error) {

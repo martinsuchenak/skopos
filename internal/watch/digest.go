@@ -50,7 +50,7 @@ func (s *Service) maybeDigest(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT p.workspace_id FROM watch_proposals p
 		WHERE NOT EXISTS (SELECT 1 FROM watch_proposal_updates u WHERE u.proposal_id = p.id)
-		  AND NOT EXISTS (SELECT 1 FROM watch_digests d WHERE d.workspace_id = p.workspace_id AND d.sent_ms > ?)`,
+		  AND NOT EXISTS (SELECT 1 FROM watch_digests d WHERE d.workspace_id = p.workspace_id AND d.sent_ms > ?)`+notSetup,
 		now.Add(-digestEvery).UnixMilli())
 	if err != nil {
 		return err
@@ -70,7 +70,7 @@ func (s *Service) maybeDigest(ctx context.Context) error {
 	}
 	_ = rows.Close()
 	for _, ws := range wss {
-		all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`, ws)
+		all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`+notSetup, ws)
 		if err != nil {
 			return err
 		}

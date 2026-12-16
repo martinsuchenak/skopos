@@ -998,7 +998,7 @@
                             </div>
                             <div x-show="g.head.state === 'open' && canApprove()" class="mt-2 flex flex-wrap items-center gap-2">
                                 <input type="text" :value="watchNote(g.head.id)" @input="setWatchNote(g.head.id, $event.target.value)" class="fld-sm min-w-48 flex-1" autocomplete="off" placeholder="Note (optional)" :aria-label="'Note on the proposal ' + g.head.name">
-                                <button type="button" @click="acceptProposal(g.head)" :disabled="watchBusy" class="btn btn-sm" :aria-label="'Accept the proposal ' + g.head.name">Accept</button>
+                                <button type="button" @click="acceptProposal(g.head)" :disabled="watchBusy" class="btn btn-sm" :aria-label="acceptLabel(g.head) + ': the proposal ' + g.head.name" x-text="acceptLabel(g.head)"></button>
                                 <button type="button" @click="dismissProposal(g.head)" :disabled="watchBusy" class="btn btn-sm btn-ghost" :aria-label="'Dismiss the proposal ' + g.head.name">Dismiss</button>
                                 <p class="w-full text-xs text-zinc-500" x-text="watchTargetHint(g.head)"></p>
                             </div>
@@ -1595,6 +1595,52 @@
                         <button type="submit" class="btn btn-primary" x-show="!pipe.readOnly" :disabled="pipeBriefs.saving || !pipeBriefDirty() || pipeBriefTooLong()" x-text="pipeBriefs.saving ? 'Saving…' : pipeBriefSaveLabel()"></button>
                     </div>
                 </form>
+            </section>
+            <section x-show="pipe.tab === 'setup'" id="pipe-panel-setup" role="tabpanel" aria-labelledby="pipe-tab-setup" class="tab-panel space-y-3">
+                <p class="notice" :class="setupView.data && setupView.data.set_up ? 'tone-success' : 'tone-info'" x-text="setupStatus()"></p>
+                <p class="text-xs text-zinc-500">The config is read from the repository (by a worker that has a clone, or sent with <code class="font-mono">skopos workspace config propose --send</code>); the pipeline is chosen from what the workers serving the workspace offer under its runner policy. Each proposal is checked again when you apply it.</p>
+                <p x-show="setupProbeText()" class="text-xs text-zinc-400" x-text="setupProbeText()"></p>
+                <p x-show="setupView.failed" class="notice tone-danger" x-text="setupView.failed"></p>
+                <ul x-show="setupView.data && setupView.data.notes.length" class="list-disc space-y-1 pl-5 text-xs text-zinc-400">
+                    <template x-for="(n, i) in (setupView.data ? setupView.data.notes : [])" :key="i">
+                        <li x-text="n"></li>
+                    </template>
+                </ul>
+                <ul class="divide-y divide-zinc-800 rounded-lg border border-zinc-800" x-show="setupOpen().length">
+                    <template x-for="p in setupOpen()" :key="p.id">
+                        <li class="flex flex-wrap items-start gap-x-3 gap-y-1 px-3 py-2">
+                            <input type="checkbox" class="mt-1" :id="'setup-tick-' + p.id" :checked="!!setupView.ticked[p.id]" :disabled="!setupTickable(p)" @change="setupTick(p, $event.target)" :aria-label="'Apply ' + p.name + ' with the others ticked'" />
+                            <label class="min-w-0 flex-1" :for="'setup-tick-' + p.id">
+                                <span class="chip" :class="p.target === 'config' ? 'tone-info' : 'tone-neutral'" x-text="p.target"></span>
+                                <span class="ml-1 font-mono text-xs text-zinc-300" x-text="p.name"></span>
+                                <span class="block text-sm text-zinc-100" x-text="p.change"></span>
+                                <span class="block whitespace-pre-line text-xs text-zinc-500" x-text="p.why"></span>
+                                <span x-show="setupGrants(p)" class="mt-1 notice tone-warn" x-text="'Sets ' + setupGrants(p) + ': commands a worker runs, or what an agent may use. Review it on its own.'"></span>
+                            </label>
+                            <div class="flex shrink-0 gap-1">
+                                <button type="button" class="btn btn-sm" x-show="!pipe.readOnly" :disabled="setupView.busy" @click="openApply(p)" :aria-label="'Review and apply ' + p.name">Review &amp; apply</button>
+                                <button type="button" class="btn btn-sm btn-ghost" x-show="!pipe.readOnly" :disabled="setupView.busy || watchBusy" @click="dismissSetup(p)" :aria-label="'Dismiss ' + p.name">Dismiss</button>
+                            </div>
+                        </li>
+                    </template>
+                </ul>
+                <p x-show="setupView.data && !setupOpen().length && !setupView.loading" class="rounded-lg border border-dashed border-zinc-700 p-3 text-sm text-zinc-400">No open proposals. Propose again to read the fleet now.</p>
+                <details x-show="setupDecided().length" class="text-xs text-zinc-400">
+                    <summary class="cursor-pointer" x-text="'Decided (' + setupDecided().length + ')'"></summary>
+                    <ul class="mt-1 space-y-1">
+                        <template x-for="p in setupDecided()" :key="p.id">
+                            <li><span class="chip" :class="p.state === 'accepted' ? 'tone-success' : 'tone-neutral'" x-text="p.state"></span> <span class="font-mono" x-text="p.name"></span> <span x-text="decisionResult(p)"></span></li>
+                        </template>
+                    </ul>
+                </details>
+                <p x-show="setupView.progress" class="text-xs text-zinc-400" x-text="setupView.progress"></p>
+                <div class="flex flex-wrap justify-between gap-2">
+                    <div class="flex gap-2" x-show="!pipe.readOnly">
+                        <button type="button" class="btn btn-sm" :disabled="setupView.busy" @click="proposeSetup()">Propose again</button>
+                        <button type="button" class="btn btn-sm btn-primary" :disabled="setupView.busy || !setupTickedList().length" @click="applyTickedSetup()" x-text="setupTickedList().length ? 'Apply ticked (' + setupTickedList().length + ')' : 'Apply ticked'"></button>
+                    </div>
+                    <button type="button" @click="pipeCloseFromTab()" class="btn btn-sm ml-auto">Close</button>
+                </div>
             </section>
             <section x-show="pipe.tab === 'templates'" id="pipe-panel-templates" role="tabpanel" aria-labelledby="pipe-tab-templates" class="tab-panel">
                 <p class="mb-2 text-xs text-zinc-500">A template is a request that repeats. Pick it when you capture an item, or start one from it on a schedule. In the title and text, <code class="font-mono">{date}</code>, <code class="font-mono">{month}</code>, <code class="font-mono">{year}</code> and <code class="font-mono">{workspace}</code> are filled in when the item is created.</p>
@@ -2255,7 +2301,7 @@
                                             <p x-show="p.decision" class="mt-1 text-zinc-500" x-text="watchDecisionText(p)"></p>
                                             <div x-show="p.state === 'open' && canApprove()" class="mt-2 flex flex-wrap items-center gap-2">
                                                 <input type="text" :value="watchNote(p.id)" @input="setWatchNote(p.id, $event.target.value)" class="fld-sm min-w-48 flex-1" autocomplete="off" placeholder="Note (optional)" :aria-label="'Note on the proposal ' + p.name">
-                                                <button type="button" @click="acceptProposal(p)" :disabled="watchBusy" class="btn btn-sm" :aria-label="'Accept the proposal ' + p.name">Accept</button>
+                                                <button type="button" @click="acceptProposal(p)" :disabled="watchBusy" class="btn btn-sm" :aria-label="acceptLabel(p) + ': the proposal ' + p.name" x-text="acceptLabel(p)"></button>
                                                 <button type="button" @click="dismissProposal(p)" :disabled="watchBusy" class="btn btn-sm btn-ghost" :aria-label="'Dismiss the proposal ' + p.name">Dismiss</button>
                                                 <p class="w-full text-zinc-500" x-text="watchTargetHint(p)"></p>
                                             </div>
@@ -2374,6 +2420,55 @@
          page, so it sits on top of it. -->
     <!-- The item report, read here (openReport): over the preview, like the
          plans. -->
+    {{template "modal-open" (dict "ID" "apply-modal" "Show" "applyView.open" "Close" "closeApply()" "Size" "flex max-h-[94vh] w-[97vw] max-w-4xl flex-col max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none max-sm:p-4" "Wrap" "max-sm:p-0")}}
+            <h2 id="apply-modal-title" class="modal-title pr-8">Apply · <span x-text="applyView.p ? applyView.p.target + ' ' + applyView.p.name : ''"></span></h2>
+            <div class="min-h-0 flex-1 space-y-3 overflow-y-auto text-sm">
+                <p x-show="applyView.p" class="whitespace-pre-wrap text-zinc-300" x-text="applyView.p ? applyView.p.change : ''"></p>
+                <p x-show="applyView.p && applyView.p.why" class="whitespace-pre-line text-xs text-zinc-400" x-text="applyView.p ? 'Why: ' + applyView.p.why : ''"></p>
+                <p x-show="applyView.loading && !applyView.pv" class="text-xs text-zinc-500" role="status">Checking the change…</p>
+                <div role="status" aria-live="polite" class="space-y-2">
+                    <p x-show="applyView.local" class="notice tone-danger" x-text="applyView.local"></p>
+                    <template x-if="applyView.pv">
+                        <div class="space-y-2">
+                            <p x-show="applyView.pv.stale" class="notice tone-warn">These settings changed since the watcher read them: compare Now with the change before you apply it.</p>
+                            <p x-show="applyGrantsText()" class="notice tone-warn" x-text="applyGrantsText()"></p>
+                            <p x-show="applyView.pv.makes_managed" class="notice tone-warn">The workspace has no config of its own yet. Applying gives it one: from then on its config comes from the server, and the workers' files no longer set these fields for it.</p>
+                            <template x-for="(msg, i) in applyView.pv.problems" :key="'prob|' + i">
+                                <p class="notice tone-danger" x-text="msg"></p>
+                            </template>
+                            <p x-show="applyView.pv.cannot_apply" class="notice tone-muted" x-text="applyView.pv.cannot_apply"></p>
+                            <p x-show="applyNothing()" class="text-xs text-zinc-400">This is in force already: applying changes nothing.</p>
+                        </div>
+                    </template>
+                </div>
+                <div x-show="applyView.pv" class="grid gap-3 md:grid-cols-2">
+                    <div>
+                        <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Now</h3>
+                        <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 text-xs text-zinc-300" x-text="applyNow()"></pre>
+                        <p x-show="applySourcesText()" class="mt-1 text-xs text-zinc-500" x-text="applySourcesText()"></p>
+                    </div>
+                    <div>
+                        <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">After</h3>
+                        <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 text-xs text-zinc-100" x-text="applyAfter()"></pre>
+                    </div>
+                </div>
+                <div>
+                    <label for="apply-value" class="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Edit the change</label>
+                    <textarea id="apply-value" rows="8" class="fld w-full font-mono text-xs" spellcheck="false" :value="applyView.text" @input="applyEdit($event.target.value)"></textarea>
+                    <p class="mt-1 text-xs text-zinc-500">Checked as you type, the way a save checks it. The record keeps the watcher's version and what you applied.</p>
+                </div>
+                <div>
+                    <label for="apply-note" class="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Note (optional)</label>
+                    <input id="apply-note" type="text" class="fld w-full" autocomplete="off" x-model="applyView.note">
+                </div>
+            </div>
+            <div class="mt-3 flex shrink-0 flex-wrap justify-end gap-2">
+                <button type="button" class="btn btn-ghost" @click="closeApply()">Cancel</button>
+                <button type="button" class="btn btn-ghost" :disabled="applyView.busy" @click="submitApply(false)">Accept without applying</button>
+                <button type="button" class="btn btn-primary" :disabled="!applyReady()" @click="submitApply(true)">Accept &amp; apply</button>
+            </div>
+    {{template "modal-close"}}
+
     {{template "modal-open" (dict "ID" "report-modal" "Show" "reportView.open" "Close" "closeReport()" "Size" "flex max-h-[94vh] w-[97vw] max-w-5xl flex-col max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none max-sm:p-4" "Wrap" "max-sm:p-0")}}
             <h2 id="report-modal-title" class="modal-title pr-8">Report · <span x-text="previewItem ? previewItem.title : ''"></span></h2>
             <div class="mb-3 flex shrink-0 flex-wrap items-center gap-2">

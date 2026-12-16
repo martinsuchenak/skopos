@@ -216,3 +216,24 @@ func TestProposeMago(t *testing.T) {
 		t.Fatal("the catalogue has the mago kit")
 	}
 }
+
+// Testing lists what a QA stage could drive; a repository without it lists
+// nothing.
+func TestProposeNotesEndToEndTesting(t *testing.T) {
+	p, err := Propose(fstest.MapFS{
+		"package.json":            file(`{"devDependencies":{"@playwright/test":"1.50.0"}}`),
+		"playwright.config.ts":    file("export default {}\n"),
+		"e2e/checkout.spec.ts":    file("test('x', () => {})\n"),
+		"web/node_modules/a.json": file("{}"),
+	}, "github.com/acme/shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Testing) != 3 {
+		t.Fatalf("testing: %q", p.Testing)
+	}
+	p, err = Propose(fstest.MapFS{"go.mod": file("module x\n")}, "github.com/acme/x")
+	if err != nil || len(p.Testing) != 0 {
+		t.Fatalf("a module without end-to-end tests: %q %v", p.Testing, err)
+	}
+}

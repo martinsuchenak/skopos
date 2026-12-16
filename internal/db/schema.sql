@@ -871,6 +871,20 @@ CREATE TABLE IF NOT EXISTS watch_proposals (
     why          TEXT    NOT NULL DEFAULT '',
     evidence     TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(evidence)),
     same_as      TEXT    NOT NULL DEFAULT '',
+    created_ms   INTEGER NOT NULL,
+    -- value: what accepting the proposal applies (JSON in the target's
+    -- shape, '' = none: the person makes the change); base: what applied
+    -- to the same fields when the watcher read the settings ('' = unknown).
+    value        TEXT    NOT NULL DEFAULT '' CHECK (value = '' OR json_valid(value)),
+    base         TEXT    NOT NULL DEFAULT '' CHECK (base = '' OR json_valid(base))
+) STRICT;
+
+-- What a watch run saw of its workspace's settings when it read them
+-- (watch_record): a proposal's base is taken from it.
+CREATE TABLE IF NOT EXISTS watch_seen (
+    run_id       TEXT    PRIMARY KEY,
+    item_id      TEXT    NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
+    snapshot     TEXT    NOT NULL CHECK (json_valid(snapshot)),
     created_ms   INTEGER NOT NULL
 ) STRICT;
 
@@ -906,6 +920,24 @@ CREATE TABLE IF NOT EXISTS watch_outcomes (
 
 -- The watcher's weekly digest of open proposals: when it was last sent
 -- per workspace (watch.Service.maybeDigest).
+-- watch_setups: a workspace's first setup, carried by a hidden item
+-- (inbox_items.kind = 'setup') that holds its proposals: the repository
+-- probe it was proposed from and where that came from, what the setup could
+-- not choose (notes), and the lease of the worker asked to probe it.
+CREATE TABLE IF NOT EXISTS watch_setups (
+    workspace_id   TEXT    PRIMARY KEY,
+    item_id        TEXT    NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
+    probe          TEXT    NOT NULL DEFAULT '' CHECK (probe = '' OR json_valid(probe)),
+    probe_source   TEXT    NOT NULL DEFAULT '',
+    probe_ms       INTEGER NOT NULL DEFAULT 0,
+    probe_error    TEXT    NOT NULL DEFAULT '',
+    notes          TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(notes)),
+    lease_worker   TEXT    NOT NULL DEFAULT '',
+    lease_key      TEXT    NOT NULL DEFAULT '',
+    lease_until_ms INTEGER NOT NULL DEFAULT 0,
+    updated_ms     INTEGER NOT NULL
+) STRICT;
+
 -- watch_periods: the watcher's weekly look at a workspace, carried by a
 -- hidden item (inbox_items.kind = 'period'): the week it covers, and why
 -- no run started (skipped). One per workspace and start.

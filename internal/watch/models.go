@@ -4,8 +4,9 @@
 // never in the item's text (the item's text reaches later runs as
 // instructions). Nothing changes until a person accepts a proposal, and an
 // accepted one goes through the paths skopos already has: a repository
-// proposal becomes an open inbox item; brief, config and pipeline proposals
-// are shown for the person to make in the editor that holds them.
+// proposal becomes an open inbox item; a brief, config or pipeline proposal
+// with a value is applied through the service that holds the setting, as
+// the person who accepts it (apply.go), and one without is only marked.
 //
 // Watches start by themselves when the workspace's pipeline setting
 // `watch.mode` is `close` (Sweep: items closed in the last day, one at a
@@ -13,6 +14,7 @@
 package watch
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -80,18 +82,23 @@ type Observation struct {
 
 // Proposal is one change the watcher proposes.
 type Proposal struct {
-	ID          string    `json:"id,omitempty"`
-	WorkspaceID string    `json:"workspace_id,omitempty"`
-	ItemID      string    `json:"item_id,omitempty"`
-	ItemTitle   string    `json:"item_title,omitempty"`
-	RunID       string    `json:"run_id,omitempty"`
-	Target      string    `json:"target"`
-	Name        string    `json:"name"`
-	Change      string    `json:"change"`
-	Why         string    `json:"why"`
-	Evidence    []string  `json:"evidence,omitempty"`
-	SameAs      string    `json:"same_as,omitempty"`
-	CreatedAt   time.Time `json:"created_at,omitzero"`
+	ID          string   `json:"id,omitempty"`
+	WorkspaceID string   `json:"workspace_id,omitempty"`
+	ItemID      string   `json:"item_id,omitempty"`
+	ItemTitle   string   `json:"item_title,omitempty"`
+	RunID       string   `json:"run_id,omitempty"`
+	Target      string   `json:"target"`
+	Name        string   `json:"name"`
+	Change      string   `json:"change"`
+	Why         string   `json:"why"`
+	Evidence    []string `json:"evidence,omitempty"`
+	SameAs      string   `json:"same_as,omitempty"`
+	// Value: what accepting the proposal applies (apply.go; none = the
+	// person makes the change). Base: what applied to the same settings
+	// when the watcher read them — set by the server, never the agent.
+	Value     json.RawMessage `json:"value,omitempty"`
+	Base      json.RawMessage `json:"base,omitempty"`
+	CreatedAt time.Time       `json:"created_at,omitzero"`
 	// Derived: open | accepted | dismissed, and the newest decision.
 	State    string  `json:"state,omitempty"`
 	Decision *Update `json:"decision,omitempty"`
@@ -101,11 +108,13 @@ type Proposal struct {
 
 // Update is a person's decision on a proposal.
 type Update struct {
-	Kind      string    `json:"kind"` // accepted | dismissed
-	Actor     string    `json:"actor"`
-	Via       string    `json:"via,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	Result    string    `json:"result,omitempty"` // what it became (an inbox item id)
+	Kind  string `json:"kind"` // accepted | dismissed
+	Actor string `json:"actor"`
+	Via   string `json:"via,omitempty"`
+	Note  string `json:"note,omitempty"`
+	// Result: what it became — an inbox item id (repository), or the
+	// change applied: "config:<rev>", "brief:<rev>", "pipeline".
+	Result    string    `json:"result,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

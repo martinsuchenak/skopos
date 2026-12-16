@@ -436,6 +436,13 @@ END;`); err != nil {
 	if err := ensureColumn(db, "item_outcomes", "head_sha", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// watch_proposals.value/base: what accepting a proposal applies, and
+	// what applied when the watcher proposed it.
+	for _, col := range []string{"value", "base"} {
+		if err := ensureColumn(db, "watch_proposals", col, "TEXT NOT NULL DEFAULT '' CHECK ("+col+" = '' OR json_valid("+col+"))"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

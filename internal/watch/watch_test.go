@@ -216,20 +216,20 @@ func TestRecordDecideAndView(t *testing.T) {
 	// A plain key (no approver) may not decide.
 	plain := approver("ws")
 	plain.Approver = false
-	if _, err := svc.Accept(as(plain), repo.ID, "", "dashboard"); !errors.Is(err, auth.ErrApproverRequired) {
+	if _, err := svc.Accept(as(plain), repo.ID, "", "dashboard", ApplyInput{}); !errors.Is(err, auth.ErrApproverRequired) {
 		t.Fatalf("a non-approver accepts: %v", err)
 	}
 	// Another workspace's approver does not see it.
-	if _, err := svc.Accept(as(approver("other")), repo.ID, "", "dashboard"); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Accept(as(approver("other")), repo.ID, "", "dashboard", ApplyInput{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("out of scope: %v", err)
 	}
 	// An accept whose item could not be created leaves the proposal open.
 	items.fail = errors.New("database is locked")
-	if _, err := svc.Accept(ctx, repo.ID, "", "dashboard"); err == nil {
+	if _, err := svc.Accept(ctx, repo.ID, "", "dashboard", ApplyInput{}); err == nil {
 		t.Fatal("the failed create is reported")
 	}
 	items.fail = nil
-	got, err := svc.Accept(ctx, repo.ID, "yes please", "dashboard")
+	got, err := svc.Accept(ctx, repo.ID, "yes please", "dashboard", ApplyInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestStatsAndBaseline(t *testing.T) {
 			repo = p.ID
 		}
 	}
-	if _, err := svc.Accept(ctx, repo, "", "dashboard"); err != nil {
+	if _, err := svc.Accept(ctx, repo, "", "dashboard", ApplyInput{}); err != nil {
 		t.Fatal(err)
 	}
 	// Proposed again on a later item, after it was accepted.
@@ -632,7 +632,7 @@ func TestRecurrenceIsOneRowPerGroup(t *testing.T) {
 	record(t, conn, &runs.Run{ID: "w1", WorkspaceID: "ws", ItemID: "it1", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m"}}})
 	first, _ := svc.List(ctx, "ws", StateOpen)
 	record(t, conn, &runs.Run{ID: "w2", WorkspaceID: "ws", ItemID: "it2", Stage: runs.StageWatch}, map[string]any{"summary": "s", "proposals": []map[string]any{{"target": "config", "name": "check_timeout", "change": "20m", "same_as": first[0].ID}}})
-	if _, err := svc.Accept(ctx, first[0].ID, "", "dashboard"); err != nil {
+	if _, err := svc.Accept(ctx, first[0].ID, "", "dashboard", ApplyInput{}); err != nil {
 		t.Fatal(err)
 	}
 	// Made again after the acceptance, naming the copy rather than the first.

@@ -119,6 +119,34 @@ or pass `--manage` to start the config from the proposal alone. Read the proposa
 and network hosts. Then `skopos worker check` on a worker shows whether the
 host has what the proposal needs.
 
+### Setting up a new workspace
+
+A workspace with no config and no pipeline stages has a **Setup** tab in
+its Settings dialog, which opens on it. It lists proposals, each with why:
+
+- **The config**, from the repository: an idle worker that has a clone of
+  the workspace reads origin's default branch (the files git tracks, no
+  checkout, nothing run) and reports what `propose` would, or
+  `skopos workspace config propose --send` sends it from your checkout. The
+  fields that run commands or widen what an agent may use (kits, setup,
+  checks) are one proposal, the push block another.
+- **The pipeline**, from the workers serving the workspace and its runner
+  policy: implement on the first runner a worker may implement with, plan
+  on the same runner, review on a runner of another provider when one is
+  allowed (else the implementer), QA only when the repository has
+  end-to-end tests or a tool to drive them (Playwright, Cypress,
+  WebdriverIO, an `e2e` folder), a second opinion on a third provider when
+  there is one, and the code index when a worker can keep it. One runner
+  per stage: add a panel once you have seen solo results.
+
+Each proposal is applied like a watcher's (**Review & apply**), and only
+these may give a workspace its first config of its own. **Apply ticked**
+applies the ticked ones one after another, each checked first; a proposal
+that sets commands or grants cannot be ticked and is applied on its own.
+**Propose again** reads the fleet now and replaces the open proposals. A
+worker key is needed to read the repository (`skopos key edit <id>
+--worker`); the API is `GET|POST /api/workspaces/{id}/setup`.
+
 ### Groups
 
 A group can hold a config too: `skopos group config set --group acme …`.

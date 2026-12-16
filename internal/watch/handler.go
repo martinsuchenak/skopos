@@ -2,14 +2,18 @@ package watch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/martinsuchenak/skopos/internal/auth"
 	"github.com/martinsuchenak/skopos/internal/inbox"
+	"github.com/martinsuchenak/skopos/internal/pipeline"
+	"github.com/martinsuchenak/skopos/internal/repoprobe"
 	"github.com/martinsuchenak/skopos/internal/rest"
 	"github.com/martinsuchenak/skopos/internal/runs"
+	"github.com/martinsuchenak/skopos/internal/wsconfig"
 )
 
 // Handler serves the watcher's endpoints.
@@ -21,11 +25,13 @@ func respond(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, inbox.ErrNotFound), errors.Is(err, runs.ErrNotFound):
 		rest.RespondError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrInvalidInput), errors.Is(err, runs.ErrInvalidInput), errors.Is(err, inbox.ErrInvalidInput):
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, runs.ErrInvalidInput), errors.Is(err, inbox.ErrInvalidInput),
+		errors.Is(err, wsconfig.ErrInvalid), errors.Is(err, pipeline.ErrInvalidInput):
 		rest.RespondError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrConflict), errors.Is(err, wsconfig.ErrConflict), errors.Is(err, pipeline.ErrConflict):
 		rest.RespondError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, auth.ErrApproverRequired), errors.Is(err, auth.ErrOutOfScope), errors.Is(err, auth.ErrRootRequired):
+	case errors.Is(err, auth.ErrApproverRequired), errors.Is(err, auth.ErrOutOfScope), errors.Is(err, auth.ErrRootRequired),
+		errors.Is(err, auth.ErrAdminRequired), errors.Is(err, ErrCannotApply):
 		rest.RespondError(w, http.StatusForbidden, err.Error())
 	default:
 		rest.InternalError(w, err)
@@ -124,15 +130,28 @@ func (h *Handler) Baseline(w http.ResponseWriter, r *http.Request) {
 
 type decideRequest struct {
 	Note string `json:"note"`
+	// Accept only: whether to apply the proposal's value (nil = when it
+	// has one), the person's edit of it, and the preview's token.
+	Apply *bool           `json:"apply"`
+	Value json.RawMessage `json:"value"`
+	Token string          `json:"token"`
 }
 
 // Accept handles POST /api/watch/proposals/{id}/accept.
-func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) { h.decide(w, r, h.service.Accept) }
+func (h *Handler) Accept(w http.ResponseWriter, r *http.Request) {
+	h.decide(w, r, func(ctx context.Context, id, via string, req decideRequest) (*Proposal, error) {
+		return h.service.Accept(ctx, id, req.Note, via, ApplyInput{Apply: req.Apply, Value: req.Value, Token: req.Token})
+	})
+}
 
 // Dismiss handles POST /api/watch/proposals/{id}/dismiss.
-func (h *Handler) Dismiss(w http.ResponseWriter, r *http.Request) { h.decide(w, r, h.service.Dismiss) }
+func (h *Handler) Dismiss(w http.ResponseWriter, r *http.Request) {
+	h.decide(w, r, func(ctx context.Context, id, via string, req decideRequest) (*Proposal, error) {
+		return h.service.Dismiss(ctx, id, req.Note, via)
+	})
+}
 
-func (h *Handler) decide(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, id, note, via string) (*Proposal, error)) {
+func (h *Handler) decide(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, id, via string, req decideRequest) (*Proposal, error)) {
 	var req decideRequest
 	if r.ContentLength > 0 {
 		if err := rest.DecodeJSON(w, r, &req); err != nil {
@@ -140,10 +159,103 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, fn func(ctx con
 			return
 		}
 	}
-	p, err := fn(r.Context(), r.PathValue("id"), req.Note, rest.Via(r))
+	p, err := fn(r.Context(), r.PathValue("id"), rest.Via(r), req)
 	if err != nil {
 		respond(w, err)
 		return
 	}
 	rest.RespondJSON(w, http.StatusOK, p)
+}
+
+// Preview handles POST /api/watch/proposals/{id}/preview: what accepting
+// the proposal would apply, with the person's edit of the value when the
+// body carries one.
+func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if r.ContentLength > 0 {
+		if err := rest.DecodeJSON(w, r, &req); err != nil {
+			rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	pv, err := h.service.PreviewApply(r.Context(), r.PathValue("id"), req.Value)
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, pv)
+}
+
+// Setup handles GET /api/workspaces/{id}/setup: whether the workspace is
+// set up, and its setup proposals.
+func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
+	v, err := h.service.Setup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, v)
+}
+
+// ProposeSetup handles POST /api/workspaces/{id}/setup: propose the
+// workspace's setup now, from a repository probe the body carries (or the
+// one on record).
+func (h *Handler) ProposeSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Probe *repoprobe.Proposal `json:"probe"`
+	}
+	if r.ContentLength > 0 {
+		if err := rest.DecodeJSON(w, r, &req); err != nil {
+			rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	v, err := h.service.ProposeSetup(r.Context(), r.PathValue("id"), req.Probe, rest.Via(r))
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, v)
+}
+
+// ClaimSetupProbes handles POST /api/workers/{id}/setup-probes: the
+// workspaces the worker names that wait for a repository probe.
+func (h *Handler) ClaimSetupProbes(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Workspaces []string `json:"workspaces"`
+	}
+	if err := rest.DecodeJSON(w, r, &req); err != nil {
+		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	probes, err := h.service.ClaimSetupProbes(r.Context(), r.PathValue("id"), req.Workspaces)
+	if err != nil {
+		respond(w, err)
+		return
+	}
+	rest.RespondJSON(w, http.StatusOK, map[string]any{"probes": probes})
+}
+
+// ReportSetupProbe handles POST /api/workers/{id}/setup-probes/{workspace}:
+// the probe of a workspace the worker holds, or why it failed.
+func (h *Handler) ReportSetupProbe(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Probe *repoprobe.Proposal `json:"probe"`
+		Error string              `json:"error"`
+	}
+	if err := rest.DecodeJSON(w, r, &req); err != nil {
+		rest.RespondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := h.service.ReportSetupProbe(r.Context(), r.PathValue("id"), r.PathValue("workspace"), req.Probe, req.Error); err != nil {
+		if errors.Is(err, ErrProbeNotHeld) {
+			rest.RespondError(w, http.StatusConflict, err.Error())
+			return
+		}
+		respond(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -53,6 +54,11 @@ type Service struct {
 	reads Reads
 	// digest sends the weekly digest of open proposals (digest.go).
 	digest DigestNotifier
+	// What a proposal's value is applied through (apply.go).
+	configs ConfigStore
+	pipes   PipelineStore
+	// setup: the pipeline's part in a workspace's first setup (setup.go).
+	setup SetupSource
 }
 
 func NewService(db *sql.DB, items Items, q Queuer, settings Settings) *Service {
@@ -188,7 +194,7 @@ const maxRead = 2000
 // later proposals that repeat them, newest first, at most maxRead.
 func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]Proposal, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.id, p.workspace_id, p.item_id, p.run_id, p.target, p.name, p.change, p.why, p.evidence, p.same_as, p.created_ms,
+		SELECT p.id, p.workspace_id, p.item_id, p.run_id, p.target, p.name, p.change, p.why, p.evidence, p.same_as, p.created_ms, p.value, p.base,
 			u.kind, u.actor, u.via, u.note, u.result, u.created_ms,
 			(SELECT group_concat(r.id) FROM watch_proposals r WHERE r.same_as = p.id),
 			COALESCE((SELECT i.title FROM inbox_items i WHERE i.id = p.item_id), '')
@@ -207,11 +213,18 @@ func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]P
 		var ms int64
 		var uKind, uActor, uVia, uNote, uResult, repeats sql.NullString
 		var uMS sql.NullInt64
-		if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.ItemID, &p.RunID, &p.Target, &p.Name, &p.Change, &p.Why, &ev, &p.SameAs, &ms,
+		var value, base string
+		if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.ItemID, &p.RunID, &p.Target, &p.Name, &p.Change, &p.Why, &ev, &p.SameAs, &ms, &value, &base,
 			&uKind, &uActor, &uVia, &uNote, &uResult, &uMS, &repeats, &p.ItemTitle); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(ev), &p.Evidence)
+		if value != "" {
+			p.Value = json.RawMessage(value)
+		}
+		if base != "" {
+			p.Base = json.RawMessage(base)
+		}
 		p.CreatedAt = time.UnixMilli(ms).UTC()
 		p.State = StateOpen
 		if uKind.Valid {
@@ -241,7 +254,7 @@ func (s *Service) List(ctx context.Context, ws, state string) ([]Proposal, error
 	default:
 		return nil, fmt.Errorf("%w: state must be open, accepted or dismissed", ErrInvalidInput)
 	}
-	all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`, ws)
+	all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`+notSetup, ws)
 	if err != nil || state == "" {
 		return all, err
 	}
@@ -271,18 +284,20 @@ func (s *Service) proposal(ctx context.Context, id string) (*Proposal, error) {
 
 // Accept takes a proposal (approver of its workspace). A repository
 // proposal becomes an open inbox item (not queued: it is planned and
-// approved like any other); brief, config and pipeline proposals are only
-// marked — the person makes the change in the editor that holds it.
-func (s *Service) Accept(ctx context.Context, id, note, via string) (*Proposal, error) {
-	return s.decide(ctx, id, StateAccepted, note, via)
+// approved like any other). A brief, config or pipeline proposal with a
+// value is applied as the caller — their permission, the save's checks and
+// audit entry — unless in.Apply says not to; without a value it is only
+// marked, and the person makes the change.
+func (s *Service) Accept(ctx context.Context, id, note, via string, in ApplyInput) (*Proposal, error) {
+	return s.decide(ctx, id, StateAccepted, note, via, in)
 }
 
 // Dismiss sets a proposal aside (approver of its workspace).
 func (s *Service) Dismiss(ctx context.Context, id, note, via string) (*Proposal, error) {
-	return s.decide(ctx, id, StateDismissed, note, via)
+	return s.decide(ctx, id, StateDismissed, note, via, ApplyInput{})
 }
 
-func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Proposal, error) {
+func (s *Service) decide(ctx context.Context, id, kind, note, via string, in ApplyInput) (*Proposal, error) {
 	p, err := s.proposal(ctx, id)
 	if err != nil {
 		return nil, err
@@ -293,10 +308,18 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Prop
 	if p.State != StateOpen {
 		return nil, fmt.Errorf("%w: the proposal is %s already", ErrConflict, p.State)
 	}
+	var pv *Preview
+	if kind == StateAccepted {
+		// Checked before the decision is claimed: a change that would be
+		// refused leaves the proposal open.
+		if pv, err = s.prepareApply(ctx, p, in); err != nil {
+			return nil, err
+		}
+	}
 	note = clip(note, maxNote)
 	actor, _ := auth.Actor(ctx)
 	// The decision is claimed first, and only while the proposal has none:
-	// two people deciding at once must not open two items.
+	// two people deciding at once must not open two items or apply twice.
 	updID := ids.New()
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO watch_proposal_updates (id, proposal_id, kind, actor, via, note, result, created_ms)
@@ -309,21 +332,33 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Prop
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, fmt.Errorf("%w: the proposal was decided meanwhile", ErrConflict)
 	}
+	// undo takes the decision back when nothing came of it: the proposal
+	// stays open.
+	undo := func() {
+		if _, derr := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM watch_proposal_updates WHERE id = ?`, updID); derr != nil {
+			slog.Warn("watch: undoing a failed accept", "proposal", p.ID, "err", derr)
+		}
+	}
 	result := ""
-	if kind == StateAccepted && p.Target == TargetRepository {
+	switch {
+	case kind == StateAccepted && p.Target == TargetRepository:
 		item, err := s.items.CreateItem(ctx, inbox.CreateInput{
 			WorkspaceID: p.WorkspaceID, Title: itemTitle(p), Content: itemBrief(p, note), AuthorAgentID: "watcher",
 		})
 		if err != nil {
-			// Nothing came of it: the proposal stays open.
-			if _, derr := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM watch_proposal_updates WHERE id = ?`, updID); derr != nil {
-				slog.Warn("watch: undoing a failed accept", "proposal", p.ID, "err", derr)
-			}
+			undo()
 			return nil, err
 		}
 		result = item.ID
+	case pv != nil:
+		if result, err = s.apply(ctx, p, pv, via); err != nil {
+			undo()
+			return nil, err
+		}
+	}
+	if result != "" {
 		if _, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE watch_proposal_updates SET result = ? WHERE id = ?`, result, updID); err != nil {
-			slog.Warn("watch: recording the item an accept opened", "proposal", p.ID, "item", result, "err", err)
+			slog.Warn("watch: recording what an accept became", "proposal", p.ID, "result", result, "err", err)
 		}
 	}
 	// The same proposal made on other items (linked through same_as) is
@@ -333,8 +368,16 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string) (*Prop
 	if copies > 0 {
 		notes += fmt.Sprintf("; with %d open copies on other items", copies)
 	}
-	if result != "" {
+	switch {
+	case pv != nil:
+		notes += "; applied (" + result + "): " + strings.Join(pv.Sets, ", ")
+		if !bytes.Equal(pv.Value, p.Value) {
+			notes += ", as edited"
+		}
+	case result != "":
 		notes += "; became item " + result
+	case kind == StateAccepted && p.Target != TargetRepository:
+		notes += "; not applied"
 	}
 	if note != "" {
 		notes += "; note: " + note

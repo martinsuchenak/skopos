@@ -167,7 +167,14 @@ type MoreRow = { key: string; label: string; text: string; mono?: boolean; work?
 type WorkEntry = { name: string; result?: string; note?: string };
 // The watcher's record of a closed item (GET /api/inbox/{id}/watch).
 type WatchDecision = { kind: string; actor: string; note?: string; result?: string; created_at: string };
-type WatchProposal = { id: string; item_id: string; item_title?: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
+type WatchProposal = { id: string; item_id: string; item_title?: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; value?: unknown; base?: unknown; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
+// What accepting a proposal with a value would apply (POST
+// /api/watch/proposals/{id}/preview).
+type ApplyPreview = { proposal_id: string; target: string; name: string; sets: string[]; value: unknown; current?: unknown; base?: unknown; sources?: Record<string, string>; stale: boolean; grants?: string[]; makes_managed?: boolean; changed: string[]; problems: string[]; can_apply: boolean; cannot_apply?: string; token: string };
+// A workspace's setup (GET /api/workspaces/{id}/setup): its config from a
+// repository probe and its pipeline from the fleet, as proposals.
+type SetupProbe = { config?: Record<string, unknown>; why?: Record<string, string[]>; notes?: string[]; testing?: string[] };
+type SetupView = { workspace_id: string; set_up: boolean; managed: boolean; item_id?: string; probe?: SetupProbe; probe_source?: string; probed_at?: string; probe_error?: string; notes: string[]; proposals: WatchProposal[]; grants: Record<string, string[]> };
 type WatchObservation = { id: string; run_id: string; kind: string; text: string; evidence?: string[] };
 type WatchRunView = { id: string; status: string; runner: string; summary?: string; fail_reason?: string; cost_usd?: number; created_at: string };
 type WatchView = { item_id: string; runs: WatchRunView[]; observations: WatchObservation[]; proposals: WatchProposal[]; skipped?: string; outcome_skipped?: string };
@@ -270,6 +277,9 @@ let runLogKey = 0;
 // closed: Escape reaches every open dialog, and the preview under it must
 // not close with it.
 let overlayClosedAt = 0;
+// The apply dialog's check after an edit (debounced) and its newest read.
+let applyTimer: ReturnType<typeof setTimeout> | null = null;
+let applySeq = 0;
 // Lines the panel keeps (the server keeps the whole log).
 const RUN_LOG_KEEP = 5000;
 // The stages whose runs say what they did, and what an entry is called there.
@@ -385,6 +395,10 @@ const appState = () => ({
   previewWatch: null as WatchView | null,
   watcher: { ws: '', state: 'open', loading: false, proposals: [] as WatchProposal[], stats: null as WatchStats | null, months: [] as WatchMonth[] },
   watchNotes: {} as Record<string, string>,
+  // The apply dialog: a proposal with a value, what accepting it would
+  // apply, and the person's edit of the value (text: JSON, or a brief's
+  // text).
+  applyView: { open: false, p: null as WatchProposal | null, pv: null as ApplyPreview | null, text: '', edited: false, local: '', note: '', loading: false, busy: false },
   watchBusy: false,
   // The Preferences view: candidates to confirm, and what applies.
   prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, trend: [] as PrefPeriod[], weekly: false, edits: {} as Record<string, { text: string; scope: string; note: string }> },
@@ -507,6 +521,7 @@ const appState = () => ({
   // Item templates of the workspace the item form files into (the picker).
   inboxTemplates: [] as TemplateInfo[], inboxTemplatesFor: '',
   // Item templates held for the dialog's workspace or group.
+  setupView: { data: null as SetupView | null, loading: false, busy: false, failed: '', ticked: {} as Record<string, boolean>, progress: '' },
   pipeTemplates: { list: [] as TemplateInfo[], failed: false, editing: false, name: '', nameLocked: false, title: '', brief: '', tags: '', needs: '', agents: '', auto: false, was: '', from: '', saving: false, confirm: '' },
   pipeBriefs: { list: [] as BriefInfo[], failed: false, editing: false, name: '', nameLocked: false, body: '', was: '', from: '', history: [] as BriefInfo[], saving: false, confirm: '', rev: 0 },
   // The workspace's (or group's) config on the server, in the pipeline
@@ -722,7 +737,7 @@ const appState = () => ({
   anyModalOpen() {
     return this.showKeyModal || this.showApiKeyModal || this.showSecretModal || this.showWebhookModal || this.showWsModal || this.showGroupModal
       || this.showEntryModal || this.showPlanModal || this.showItemModal || this.showInboxItemModal || this.showInboxPreview
-      || this.showFileModal || this.confirm.open || this.pipe.open || this.planView.open || this.mcpForm.open || this.pausingWorker !== '' || this.labelingWorker !== '' || (this.sidebarOpen && window.matchMedia('(max-width: 767px)').matches);
+      || this.showFileModal || this.confirm.open || this.pipe.open || this.planView.open || this.applyView.open || this.mcpForm.open || this.pausingWorker !== '' || this.labelingWorker !== '' || (this.sidebarOpen && window.matchMedia('(max-width: 767px)').matches);
   },
 
   // ---- shared dialog helpers ----
@@ -1591,6 +1606,7 @@ const appState = () => ({
     return w ? w.proposals.filter((p: WatchProposal) => p.state === 'open').length : 0;
   },
   watchTargetHint(p: WatchProposal): string {
+    if (this.proposalApplies(p)) return 'Review & apply shows the change, then makes it as you (your permission, the save\'s checks); you can edit it first, or accept without applying.';
     switch (p.target) {
       case 'repository': return 'Accepting opens a new item with this as its brief; it is planned and approved like any other.';
       case 'brief': return 'Accepting marks it; change the brief in the workspace settings (Briefs).';
@@ -1598,10 +1614,22 @@ const appState = () => ({
       default: return 'Accepting marks it; change the stage in the workspace settings (Stages).';
     }
   },
+  // A proposal whose value accepting applies.
+  proposalApplies(p: WatchProposal): boolean { return p.target !== 'repository' && p.value !== undefined && p.value !== null; },
+  acceptLabel(p: WatchProposal): string { return this.proposalApplies(p) ? 'Review & apply' : 'Accept'; },
   watchDecisionText(p: WatchProposal): string {
     const d = p.decision;
     if (!d) return '';
-    return (d.kind === 'accepted' ? 'Accepted' : 'Dismissed') + ' by ' + d.actor + ' ' + this.timeWhen(d.created_at) + (d.result ? ' — item ' + d.result.slice(0, 8) : '') + (d.note ? ': ' + d.note : '');
+    return (d.kind === 'accepted' ? 'Accepted' : 'Dismissed') + ' by ' + d.actor + ' ' + this.timeWhen(d.created_at) + this.decisionResult(p) + (d.note ? ': ' + d.note : '');
+  },
+  // What an accept became: an item, or the change it applied.
+  decisionResult(p: WatchProposal): string {
+    const r = p.decision ? p.decision.result || '' : '';
+    if (!r) return p.decision && p.decision.kind === 'accepted' && p.target !== 'repository' ? ' — not applied' : '';
+    if (r === 'pipeline') return ' — applied to the pipeline';
+    if (r.startsWith('config:')) return ' — applied to the config (revision ' + r.slice(7, 15) + ')';
+    if (r.startsWith('brief:')) return ' — applied to the brief (revision ' + r.slice(6, 14) + ')';
+    return ' — item ' + r.slice(0, 8);
   },
   async runWatch() {
     const item = this.previewItem;
@@ -1818,7 +1846,102 @@ const appState = () => ({
   },
   watchNote(id: string): string { return this.watchNotes[id] || ''; },
   setWatchNote(id: string, text: string) { this.watchNotes = { ...this.watchNotes, [id]: text }; },
-  acceptProposal(p: WatchProposal) { return this.decideProposal(p, 'accept'); },
+  acceptProposal(p: WatchProposal) { return this.proposalApplies(p) ? this.openApply(p) : this.decideProposal(p, 'accept'); },
+  // ---- the apply dialog ----
+  openApply(p: WatchProposal) {
+    const text = p.target === 'brief' ? String((p.value as { text?: string }).text ?? '') : JSON.stringify(p.value, null, 2);
+    this.applyView = { open: true, p, pv: null, text, edited: false, local: '', note: this.watchNotes[p.id] || '', loading: false, busy: false };
+    this.loadApplyPreview();
+  },
+  closeApply() { if (!this.applyView.open) return; overlayClosedAt = Date.now(); if (applyTimer) { clearTimeout(applyTimer); applyTimer = null; } this.applyView = { ...this.applyView, open: false, p: null, pv: null }; },
+  // The value as the dialog holds it, in the target's shape; undefined =
+  // the text cannot be read (local says why).
+  applyValue(): unknown {
+    const v = this.applyView;
+    if (!v.p) return undefined;
+    if (v.p.target === 'brief') return { text: v.text };
+    try { return JSON.parse(v.text); } catch (e) { return undefined; }
+  },
+  applyEdit(text: string) {
+    this.applyView.text = text;
+    this.applyView.edited = true;
+    if (applyTimer) clearTimeout(applyTimer);
+    applyTimer = setTimeout(() => { applyTimer = null; this.loadApplyPreview(); }, 600);
+  },
+  async loadApplyPreview() {
+    const v = this.applyView;
+    const p = v.p;
+    if (!p) return;
+    const value = this.applyValue();
+    if (value === undefined) { this.applyView.local = 'This is not JSON yet.'; this.applyView.pv = null; return; }
+    this.applyView.local = '';
+    const seq = ++applySeq;
+    this.applyView.loading = true;
+    try {
+      const res = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/preview', {
+        method: 'POST', body: JSON.stringify(v.edited ? { value } : {}),
+      });
+      if (seq !== applySeq || !this.applyView.p || this.applyView.p.id !== p.id) return;
+      if (!res.ok) {
+        this.applyView.pv = null;
+        this.applyView.local = await this.extractError(res);
+        return;
+      }
+      this.applyView.pv = (await res.json()) as ApplyPreview;
+    } finally { if (seq === applySeq) this.applyView.loading = false; }
+  },
+  applyPretty(raw: unknown): string {
+    if (raw === undefined || raw === null) return '';
+    if (this.applyView.p && this.applyView.p.target === 'brief') return String((raw as { text?: string }).text ?? '');
+    return JSON.stringify(raw, null, 2);
+  },
+  applyNow(): string { const pv = this.applyView.pv; return pv ? this.applyPretty(pv.current) : ''; },
+  applyAfter(): string { const pv = this.applyView.pv; return pv ? this.applyPretty(pv.value) : ''; },
+  applySourcesText(): string {
+    const pv = this.applyView.pv;
+    if (!pv || !pv.sources) return '';
+    const parts = Object.keys(pv.sources).sort().map((k: string) => k + ' from ' + (pv.sources as Record<string, string>)[k]);
+    return parts.length ? 'Set now by: ' + parts.join(', ') + '. Anything else is its default.' : '';
+  },
+  applyGrantsText(): string {
+    const pv = this.applyView.pv;
+    return pv && pv.grants && pv.grants.length ? 'This sets ' + pv.grants.join(', ') + ': commands a worker runs, or what an agent may use. Read it before you apply it.' : '';
+  },
+  applyNothing(): boolean { const pv = this.applyView.pv; return !!pv && pv.can_apply && pv.problems.length === 0 && pv.changed.length === 0; },
+  applyReady(): boolean {
+    const v = this.applyView;
+    return !!v.pv && v.pv.can_apply && v.pv.problems.length === 0 && !v.local && !v.loading && !v.busy;
+  },
+  async submitApply(apply: boolean) {
+    const v = this.applyView;
+    const p = v.p;
+    if (!p || v.busy) return;
+    const body: Record<string, unknown> = { note: v.note.trim(), apply };
+    if (apply) {
+      if (!v.pv) return;
+      body.token = v.pv.token;
+      if (v.edited) body.value = this.applyValue();
+    }
+    this.applyView.busy = true;
+    try {
+      const res = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/accept', { method: 'POST', body: JSON.stringify(body) });
+      if (res.status === 409) {
+        this.notify('The settings changed since you looked: check the change again', 'error');
+        await this.loadApplyPreview();
+        return;
+      }
+      if (!await this.handleBad(res, 'Proposal not accepted')) return;
+      const notes = { ...this.watchNotes };
+      delete notes[p.id];
+      this.watchNotes = notes;
+      this.notify(apply ? 'Accepted and applied' : 'Accepted; nothing was changed', 'success');
+      this.closeApply();
+      const item = this.showInboxPreview ? this.previewItem : null;
+      if (item) await this.fetchPreviewWatch(item.id);
+      if (this.activeView === 'watcher') await this.fetchWatcher();
+      if (this.setupView.data && this.setupView.data.item_id === p.item_id) await this.afterSetupApplied();
+    } finally { this.applyView.busy = false; }
+  },
   dismissProposal(p: WatchProposal) { return this.decideProposal(p, 'dismiss'); },
   async decideProposal(p: WatchProposal, kind: string) {
     const item = this.showInboxPreview ? this.previewItem : null;
@@ -2039,7 +2162,7 @@ const appState = () => ({
       await this.fetchPreviewRuns(item.id);
     } finally { this.secondOpinion.busy = false; }
   },
-  closeInboxPreview() { if (this.planView.open || this.reportView.open || Date.now() - overlayClosedAt < 150) return; this.closeRunLog(); if (previewPoll) { clearInterval(previewPoll); previewPoll = null; } this.showInboxPreview = false; this.previewLoading = false; this.previewItem = null; this.previewRuns = []; this.previewRunsLoading = false; this.previewRevision = null; this.previewCandidates = []; this.previewApprovedRev = null; this.previewPipe = null; this.previewStatusSeen = ''; this.previewWorkers = []; this.previewTimeline = []; this.previewQuestions = []; this.previewWatch = null; this.workflowNote = ''; this.workflowReason = ''; this.questionAnswers = {}; this.previewRoundOpen = {}; this.workflowBusy = false; },
+  closeInboxPreview() { if (this.planView.open || this.reportView.open || this.applyView.open || Date.now() - overlayClosedAt < 150) return; this.closeRunLog(); if (previewPoll) { clearInterval(previewPoll); previewPoll = null; } this.showInboxPreview = false; this.previewLoading = false; this.previewItem = null; this.previewRuns = []; this.previewRunsLoading = false; this.previewRevision = null; this.previewCandidates = []; this.previewApprovedRev = null; this.previewPipe = null; this.previewStatusSeen = ''; this.previewWorkers = []; this.previewTimeline = []; this.previewQuestions = []; this.previewWatch = null; this.workflowNote = ''; this.workflowReason = ''; this.questionAnswers = {}; this.previewRoundOpen = {}; this.workflowBusy = false; },
   // The newest revision of the previewed item's plan, while it waits at the
   // gate (revisions list newest first).
   async fetchPreviewRevision() {
@@ -3735,7 +3858,10 @@ const appState = () => ({
     this.pipeTemplates.editing = false; this.pipeTemplates.confirm = '';
     await this.loadPipeBriefs();
     await this.loadPipeTemplates();
+    await this.loadSetup(kind === 'workspace' ? v.owner_id : '');
     if (seq !== pipeOpenSeq) return;
+    // A workspace not set up yet opens on its setup.
+    if (this.setupView.data && !this.setupView.data.set_up && this.setupOpen().length) this.pipe.tab = 'setup';
     this.pipe.runnerOptions = runners.sort();
     this.pipe.agentsDefault = v.own.agents_default || '';
     const fromGroup = kind === 'workspace' && v.agents_default_source && v.agents_default_source !== 'workspace';
@@ -4078,12 +4204,102 @@ const appState = () => ({
       await this.fetchMcpDefs();
     } finally { f.saving = false; }
   },
+  // ---- the workspace's setup ----
+  async loadSetup(ws: string) {
+    this.setupView = { data: null, loading: !!ws, busy: false, failed: '', ticked: {}, progress: '' };
+    if (!ws) return;
+    try {
+      const res = await this.authFetch('/api/workspaces/' + encodeURIComponent(ws) + '/setup');
+      if (this.pipe.id !== ws && this.pipe.id) return;
+      if (!res.ok) { this.setupView.failed = res.status === 404 ? '' : await this.extractError(res); return; }
+      this.setupView.data = (await res.json()) as SetupView;
+    } finally { this.setupView.loading = false; }
+  },
+  setupOpen(): WatchProposal[] { const d = this.setupView.data; return d ? d.proposals.filter((p: WatchProposal) => p.state === 'open') : []; },
+  setupDecided(): WatchProposal[] { const d = this.setupView.data; return d ? d.proposals.filter((p: WatchProposal) => p.state !== 'open') : []; },
+  setupGrants(p: WatchProposal): string { const d = this.setupView.data; const g = d && d.grants[p.id]; return g && g.length ? g.join(', ') : ''; },
+  setupStatus(): string {
+    const d = this.setupView.data;
+    if (!d) return '';
+    if (d.set_up) return d.managed ? 'Set up: the workspace has a config of its own on the server.' : 'Set up: its pipeline or a group gives it settings.';
+    return 'Not set up yet. Accept what fits below; nothing changes until you do.';
+  },
+  setupProbeText(): string {
+    const d = this.setupView.data;
+    if (!d) return '';
+    if (d.probe_error) return 'Reading the repository failed: ' + d.probe_error;
+    if (!d.probe) return '';
+    const from = d.probe_source === 'worker' ? 'by a worker serving the workspace' : 'from a checkout (skopos workspace config propose --send)';
+    return 'The repository was read ' + from + (d.probed_at ? ', ' + this.timeWhen(d.probed_at) : '') + '.';
+  },
+  setupTick(p: WatchProposal, el: HTMLInputElement) { this.setupView.ticked = { ...this.setupView.ticked, [p.id]: !!el.checked }; },
+  async dismissSetup(p: WatchProposal) { await this.decideProposal(p, 'dismiss'); await this.loadSetup(this.pipe.id); },
+  setupTickable(p: WatchProposal): boolean { return p.state === 'open' && !this.setupGrants(p) && !this.pipe.readOnly; },
+  setupTickedList(): WatchProposal[] { return this.setupOpen().filter((p: WatchProposal) => this.setupView.ticked[p.id] && this.setupTickable(p)); },
+  async proposeSetup() {
+    const ws = this.pipe.id;
+    if (!ws || this.setupView.busy) return;
+    this.setupView.busy = true;
+    try {
+      const res = await this.authFetch('/api/workspaces/' + encodeURIComponent(ws) + '/setup', { method: 'POST', body: '{}' });
+      if (!await this.handleBad(res, 'Setup not proposed')) return;
+      this.setupView.data = (await res.json()) as SetupView;
+      this.setupView.ticked = {};
+    } finally { this.setupView.busy = false; }
+  },
+  // Apply ticked: each proposal is checked (preview) and then accepted with
+  // the token the check gave, one after another — config before pipeline,
+  // the order the setup lists them. The first that cannot be applied stops
+  // the rest. A proposal that sets commands or grants is never in the list.
+  async applyTickedSetup() {
+    const list = this.setupTickedList();
+    if (!list.length || this.setupView.busy) return;
+    this.setupView.busy = true;
+    let done = 0;
+    try {
+      for (const p of list) {
+        this.setupView.progress = 'Applying ' + (done + 1) + ' of ' + list.length + ': ' + p.name;
+        const pres = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/preview', { method: 'POST', body: '{}' });
+        if (!await this.handleBad(pres, 'Could not check ' + p.name)) break;
+        const pv = (await pres.json()) as ApplyPreview;
+        if (!pv.can_apply || pv.problems.length || (pv.grants && pv.grants.length)) {
+          this.notify(p.name + ' was not applied: ' + (pv.cannot_apply || pv.problems.join('; ') || 'it sets commands or grants: open it on its own'), 'error');
+          break;
+        }
+        const res = await this.authFetch('/api/watch/proposals/' + encodeURIComponent(p.id) + '/accept', { method: 'POST', body: JSON.stringify({ apply: true, token: pv.token, note: 'setup' }) });
+        if (!await this.handleBad(res, p.name + ' was not applied')) break;
+        done++;
+      }
+    } finally {
+      this.setupView.busy = false;
+      this.setupView.progress = '';
+    }
+    if (done) this.notify(done === list.length ? 'Applied ' + done + (done === 1 ? ' proposal' : ' proposals') : 'Applied ' + done + ' of ' + list.length, done === list.length ? 'success' : 'error');
+    await this.afterSetupApplied();
+  },
+  // What applying changed shows in the other tabs too: the dialog reads
+  // the workspace again, unless a tab holds changes not saved yet.
+  async afterSetupApplied() {
+    const ws = this.pipe.id;
+    if (this.pipe.kind !== 'workspace' || !ws) return;
+    if (this.pipeDirty() || this.pipeConfigDirty() || this.pipeBriefs.editing || this.pipeTemplates.editing) {
+      await this.loadSetup(ws);
+      this.notify('Applied. The other tabs show the settings from before: close and open the dialog to see the new ones', 'info');
+      return;
+    }
+    await this.openPipeline('workspace', ws, this.pipe.label);
+    this.pipe.tab = 'setup';
+  },
   // ---- tabs ----
   pipeTabs(): { id: string; label: string }[] {
     const n = this.pipeBriefs.list.length;
     const nt = this.pipeTemplates.list.length;
     const tabs = [{ id: 'stages', label: 'Stages' }, { id: 'options', label: 'Options' }, { id: 'briefs', label: n ? 'Briefs (' + n + ')' : 'Briefs' }, { id: 'templates', label: nt ? 'Templates (' + nt + ')' : 'Templates' }];
     if (this.pipeConfig.shown) tabs.push({ id: 'config', label: 'Server config' });
+    if (this.pipe.kind === 'workspace' && this.setupView.data) {
+      const open = this.setupOpen().length;
+      tabs.push({ id: 'setup', label: open ? 'Setup (' + open + ')' : 'Setup' });
+    }
     // The workspace's own details, and removing it: root only, like creating one.
     if (this.pipe.kind === 'workspace' && this.isRoot && this.wsForm.id === this.pipe.id) tabs.push({ id: 'workspace', label: 'Workspace' });
     if (this.pipe.kind === 'group' && this.isRoot && this.groupForm.id === this.pipe.id) tabs.push({ id: 'group', label: 'Group' });

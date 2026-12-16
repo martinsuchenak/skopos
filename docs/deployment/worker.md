@@ -652,6 +652,20 @@ What a run gets:
   the token lives only in the run's MCP config, and the scrub drops every
   `*_KEY` variable.
 
+## Reading a new workspace's repository
+
+When a workspace the worker serves is not set up yet (no config and no
+pipeline stages on the server), the server may ask an idle worker to read
+its repository for the workspace's Setup tab
+([setting up a new workspace](../concepts/workspace-config.md#setting-up-a-new-workspace)).
+Every 15 minutes while idle, the worker offers the workspaces it has a
+clone of (it never clones one for this); for each the server hands it, it
+fetches origin's default branch under the clone's lock and reads the files
+git tracks at that commit through git — no checkout, nothing run — then
+reports what it found. One worker holds a workspace's probe for 10 minutes;
+a failed probe is asked for again after a day. Only a worker key is handed
+probes (`skopos key edit <id> --worker`).
+
 ## Code indexing while idle
 
 A workspace's pipeline settings have a switch, **Keep the code index

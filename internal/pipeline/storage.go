@@ -472,7 +472,7 @@ func (w workerFacts) at(stage string) []policy.Facts {
 // WorkerFacts lists, per recently seen worker serving a workspace, what it
 // reports.
 func (s *Storage) WorkerFacts(ctx context.Context, ws string, now time.Time) ([]workerFacts, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT workspaces, COALESCE(runner_info, ''), COALESCE(executor_info, '') FROM workers WHERE last_seen >= ?`,
+	rows, err := s.db.QueryContext(ctx, `SELECT workspaces, COALESCE(runner_info, ''), COALESCE(executor_info, '') FROM workers WHERE last_seen >= ? ORDER BY id`,
 		dbtime.Format(now.Add(-workerRecent)))
 	if err != nil {
 		return nil, err

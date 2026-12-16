@@ -15,6 +15,11 @@ func RegisterWatchRoutes(mux *http.ServeMux, h *watch.Handler) {
 	mux.HandleFunc("GET /api/watch/proposals", h.List)
 	mux.HandleFunc("GET /api/watch/stats", h.Stats)
 	mux.HandleFunc("GET /api/watch/baseline", h.Baseline)
+	mux.HandleFunc("POST /api/watch/proposals/{id}/preview", h.Preview)
 	mux.HandleFunc("POST /api/watch/proposals/{id}/accept", h.Accept)
 	mux.HandleFunc("POST /api/watch/proposals/{id}/dismiss", h.Dismiss)
+	mux.HandleFunc("GET /api/workspaces/{id}/setup", h.Setup)
+	mux.HandleFunc("POST /api/workspaces/{id}/setup", h.ProposeSetup)
+	mux.HandleFunc("POST /api/workers/{id}/setup-probes", h.ClaimSetupProbes)
+	mux.HandleFunc("POST /api/workers/{id}/setup-probes/{workspace}", h.ReportSetupProbe)
 }

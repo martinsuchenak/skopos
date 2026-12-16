@@ -66,7 +66,7 @@ func (s *Service) Stats(ctx context.Context, ws string) (*Stats, error) {
 		LEFT JOIN runs r ON r.id = p.run_id
 		LEFT JOIN watch_proposal_updates u ON u.id = (
 			SELECT id FROM watch_proposal_updates WHERE proposal_id = p.id ORDER BY created_ms DESC, rowid DESC LIMIT 1)
-		WHERE p.workspace_id = ?
+		WHERE p.workspace_id = ?`+notSetup+`
 		GROUP BY p.target, COALESCE(r.runner, '')
 		ORDER BY p.target, 2`, ws)
 	if err != nil {
@@ -86,7 +86,7 @@ func (s *Service) Stats(ctx context.Context, ws string) (*Stats, error) {
 	}
 	_ = rows.Close()
 
-	all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`, ws)
+	all, err := s.proposals(ctx, `WHERE p.workspace_id = ?`+notSetup, ws)
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,10 @@ type Proposal struct {
 	Config wsconfig.Config     `json:"config"`
 	Why    map[string][]string `json:"why"`
 	Notes  []string            `json:"notes,omitempty"`
+	// Testing: what the repository has to test a running build with
+	// (end-to-end tools and folders), one reason each. None = nothing a QA
+	// stage could drive.
+	Testing []string `json:"testing,omitempty"`
 }
 
 // maxDepth: how deep the probe looks for a project (a frontend in web/, a
@@ -222,6 +226,7 @@ func (pr *probe) finish(workspace string) *Proposal {
 		pr.kit("github", "the repository has GitHub workflows (an update looks up actions' versions on GitHub)")
 	}
 	pr.push(workspace)
+	pr.testing()
 
 	if len(pr.kits) > 0 {
 		var kits []string
@@ -645,4 +650,35 @@ func (p *Proposal) Fill(own wsconfig.Config, sources map[string]string) (wsconfi
 	}
 	out, err := wsconfig.FromFields(fields)
 	return out, added, err
+}
+
+// e2eTools are packages that drive a running build; a manifest naming one
+// says the repository tests end to end.
+var e2eTools = []string{"@playwright/test", "playwright", "cypress", "puppeteer", "webdriverio", "selenium"}
+
+// testing notes what the repository has to test a running build with: an
+// end-to-end tool's config or folder, or a manifest naming such a tool.
+func (pr *probe) testing() {
+	add := func(s string) {
+		if !slices.Contains(pr.p.Testing, s) {
+			pr.p.Testing = append(pr.p.Testing, s)
+		}
+	}
+	for _, f := range pr.matching("playwright.config.*", "cypress.config.*", "cypress.json", "wdio.conf.*") {
+		add(f + " configures an end-to-end tool")
+	}
+	for _, d := range []string{"e2e", "tests/e2e", "test/e2e", "cypress", "playwright"} {
+		if pr.dirs[d] {
+			add(d + "/ holds end-to-end tests")
+		}
+	}
+	for _, f := range pr.matching("package.json", "requirements*.txt", "pyproject.toml", "composer.json") {
+		text := pr.head(f, 64<<10)
+		for _, tool := range e2eTools {
+			if strings.Contains(text, `"`+tool+`"`) || (!strings.HasSuffix(f, ".json") && strings.Contains(text, tool)) {
+				add(f + " uses " + tool)
+				break
+			}
+		}
+	}
 }

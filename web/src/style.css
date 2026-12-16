@@ -142,6 +142,8 @@ body.modal-open { overflow: hidden; }
   .badge.truncate, .chip.truncate { display: inline-block; vertical-align: middle; }
   .badge.truncate { line-height: 1.25rem; }
   .chip.truncate { line-height: 1.125rem; }
+  /* A sentence in a tone (a warning, a refusal) inside a dialog. */
+  .notice { @apply block rounded-md px-2 py-1.5 text-xs leading-snug; }
 
   /* Disclosure menu (row "More" actions): a native <details>, closed by a
      click elsewhere or Escape (main.ts). Plain buttons inside, no menu

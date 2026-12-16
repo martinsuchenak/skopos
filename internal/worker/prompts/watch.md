@@ -51,6 +51,22 @@ Each proposal names where the change would land:
 - `pipeline`: which agents run a stage, a panel member to drop, a stage to turn off. Not the
   watcher's own settings.
 
+A `brief`, `config` or `pipeline` proposal also carries `value`: the change itself, as a JSON
+document written as a string, so accepting the proposal can apply it. Write it against what
+`watch_record`'s `settings` shows applies now:
+
+- `config`: the fields to set, in the config's shape: `{"checks": ["task check"]}`,
+  `{"kits": ["go"], "checks": ["go test ./..."]}`, `{"push": {"pull_request": "draft"}}`. A field
+  is set whole (a list replaces the list), so give the complete new list. `name` is then the
+  field, or the fields comma-separated.
+- `pipeline`: the settings to change, in the pipeline's shape:
+  `{"stages": {"review": {"members": [{"runner": "codex"}]}}}`,
+  `{"second_opinion_runner": "claude"}`. A stage given replaces that stage.
+- `brief`: `{"text": "…"}`, the brief's whole new text.
+
+The server checks the value as a save would. A value it refuses is left out and the proposal stays
+as text, for the person to make by hand.
+
 Give each proposal its evidence: `run:<id>`, `run:<id>#L120-140` (log lines), `question:<id>`,
 `finding:<id>`. When `watch_history` shows an earlier proposal that says the same, give its id in
 `same_as` instead of arguing it again.
@@ -61,5 +77,5 @@ Few and right beats many. No proposal is a fine answer.
 
 `summary`: two lines on how the item went. `observations`: what you noticed, each with a `kind`
 (question, stop, cost, finding, setup, outcome, other), the `text` and its `evidence`.
-`proposals`: as above, each with `target`, `name`, `change`, `why`, `evidence` and, when it
-repeats one, `same_as`.
+`proposals`: as above, each with `target`, `name`, `change`, `why`, `evidence`, `value` (brief,
+config and pipeline) and, when it repeats one, `same_as`.

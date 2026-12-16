@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -55,6 +56,10 @@ type RecordView struct {
 	Report         *itemreport.Report `json:"report,omitempty"`
 	EarlierWatches []EarlierWatch     `json:"earlier_watches,omitempty"`
 	Period         *PeriodView        `json:"period,omitempty"`
+	// Settings: what applies to the workspace's config, pipeline and
+	// briefs now — a proposal's value is written against it (watch_record
+	// only; what the run read is kept, so a proposal's base is known).
+	Settings *Snapshot `json:"settings,omitempty"`
 }
 
 // EarlierWatch is one finished watch of the item, oldest first.
@@ -77,14 +82,26 @@ func (s *Service) Record(ctx context.Context) (*RecordView, error) {
 	if err != nil {
 		return nil, err
 	}
+	var v *RecordView
 	if p != nil {
 		pv, err := s.periodView(ctx, p, run.ID)
 		if err != nil {
 			return nil, err
 		}
-		return &RecordView{Period: pv}, nil
+		v = &RecordView{Period: pv}
+	} else if v, err = s.itemRecord(ctx, run.ItemID, run.ID); err != nil {
+		return nil, err
 	}
-	return s.itemRecord(ctx, run.ItemID, run.ID)
+	if s.configs != nil && s.pipes != nil {
+		// Without the settings the watch still proposes, as text.
+		if snap, err := s.snapshot(ctx, run.WorkspaceID); err == nil {
+			v.Settings = snap
+			s.seen(ctx, run.ID, run.ItemID, snap)
+		} else {
+			slog.Warn("watch: reading the settings for a watch", "run", run.ID, "err", err)
+		}
+	}
+	return v, nil
 }
 
 // itemRecord is an item's report and its finished watches other than
@@ -279,7 +296,7 @@ func (s *Service) History(ctx context.Context, query string) (*History, error) {
 		return nil, err
 	}
 	_ = rows.Close()
-	props, err := s.proposals(ctx, `WHERE p.workspace_id = ? AND p.created_ms >= ? AND lower(p.name || ' ' || p.change || ' ' || p.why) LIKE ? ESCAPE '\'`,
+	props, err := s.proposals(ctx, `WHERE p.workspace_id = ? AND p.created_ms >= ? AND lower(p.name || ' ' || p.change || ' ' || p.why) LIKE ? ESCAPE '\'`+notSetup,
 		run.WorkspaceID, since.UnixMilli(), like)
 	if err != nil {
 		return nil, err
