@@ -195,7 +195,7 @@ const maxRead = 2000
 func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]Proposal, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.id, p.workspace_id, p.item_id, p.run_id, p.target, p.name, p.change, p.why, p.evidence, p.same_as, p.created_ms, p.value, p.base,
-			u.kind, u.actor, u.via, u.note, u.result, u.created_ms,
+			u.kind, u.actor, u.via, u.note, u.result, u.applied, u.created_ms,
 			(SELECT group_concat(r.id) FROM watch_proposals r WHERE r.same_as = p.id),
 			COALESCE((SELECT i.title FROM inbox_items i WHERE i.id = p.item_id), '')
 		FROM watch_proposals p
@@ -211,11 +211,11 @@ func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]P
 		var p Proposal
 		var ev string
 		var ms int64
-		var uKind, uActor, uVia, uNote, uResult, repeats sql.NullString
+		var uKind, uActor, uVia, uNote, uResult, uApplied, repeats sql.NullString
 		var uMS sql.NullInt64
 		var value, base string
 		if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.ItemID, &p.RunID, &p.Target, &p.Name, &p.Change, &p.Why, &ev, &p.SameAs, &ms, &value, &base,
-			&uKind, &uActor, &uVia, &uNote, &uResult, &uMS, &repeats, &p.ItemTitle); err != nil {
+			&uKind, &uActor, &uVia, &uNote, &uResult, &uApplied, &uMS, &repeats, &p.ItemTitle); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(ev), &p.Evidence)
@@ -231,6 +231,10 @@ func (s *Service) proposals(ctx context.Context, where string, args ...any) ([]P
 			p.State = uKind.String
 			p.Decision = &Update{Kind: uKind.String, Actor: uActor.String, Via: uVia.String, Note: uNote.String,
 				Result: uResult.String, CreatedAt: time.UnixMilli(uMS.Int64).UTC()}
+			if uApplied.String != "" {
+				p.Decision.Applied = json.RawMessage(uApplied.String)
+				p.Decision.Edited = !bytes.Equal(p.Decision.Applied, p.Value)
+			}
 		}
 		if repeats.String != "" {
 			p.Repeats = strings.Split(repeats.String, ",")
@@ -357,7 +361,11 @@ func (s *Service) decide(ctx context.Context, id, kind, note, via string, in App
 		}
 	}
 	if result != "" {
-		if _, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE watch_proposal_updates SET result = ? WHERE id = ?`, result, updID); err != nil {
+		applied := ""
+		if pv != nil {
+			applied = string(pv.Value)
+		}
+		if _, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE watch_proposal_updates SET result = ?, applied = ? WHERE id = ?`, result, applied, updID); err != nil {
 			slog.Warn("watch: recording what an accept became", "proposal", p.ID, "result", result, "err", err)
 		}
 	}

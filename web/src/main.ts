@@ -8,6 +8,22 @@ import focus from '@alpinejs/focus';
 import type { EditorView } from '@codemirror/view';
 import { mountMarkdownEditor, editorText, destroyEditor } from './editor';
 import { whenText, whenFull, waitedText, spanText } from './when';
+import { diffLines, foldSame, type DiffRow } from './diff';
+
+// The apply dialog's diff, kept for the texts it was made from: the
+// dialog reads it several times per render.
+let diffMemo: { now: string; after: string; rows: DiffRow[] } | null = null;
+function memoDiff(now: string, after: string): DiffRow[] {
+  if (!diffMemo || diffMemo.now !== now || diffMemo.after !== after) diffMemo = { now, after, rows: diffLines(now, after) };
+  return diffMemo.rows;
+}
+
+// A proposal's value as text: a brief's text, any other value as JSON.
+function valueText(target: string, raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  if (target === 'brief') return String((raw as { text?: string }).text ?? '');
+  return JSON.stringify(raw, null, 2);
+}
 
 type SessionSummary = { id: string; title: string; workspace: string; status: string; agent_count: number };
 type SessionDetail = SessionSummary & { agents?: AgentState[]; events?: Event[] };
@@ -166,7 +182,7 @@ type MoreRow = { key: string; label: string; text: string; mono?: boolean; work?
 // verification, a review's check, a QA scenario.
 type WorkEntry = { name: string; result?: string; note?: string };
 // The watcher's record of a closed item (GET /api/inbox/{id}/watch).
-type WatchDecision = { kind: string; actor: string; note?: string; result?: string; created_at: string };
+type WatchDecision = { kind: string; actor: string; note?: string; result?: string; applied?: unknown; edited?: boolean; created_at: string };
 type WatchProposal = { id: string; item_id: string; item_title?: string; run_id: string; target: string; name: string; change: string; why: string; evidence?: string[]; same_as?: string; value?: unknown; base?: unknown; state: string; decision?: WatchDecision; repeats?: string[]; created_at: string };
 // What accepting a proposal with a value would apply (POST
 // /api/watch/proposals/{id}/preview).
@@ -398,7 +414,7 @@ const appState = () => ({
   // The apply dialog: a proposal with a value, what accepting it would
   // apply, and the person's edit of the value (text: JSON, or a brief's
   // text).
-  applyView: { open: false, p: null as WatchProposal | null, pv: null as ApplyPreview | null, text: '', edited: false, local: '', note: '', loading: false, busy: false },
+  applyView: { open: false, p: null as WatchProposal | null, pv: null as ApplyPreview | null, text: '', edited: false, local: '', note: '', loading: false, busy: false, whole: false },
   watchBusy: false,
   // The Preferences view: candidates to confirm, and what applies.
   prefs: { ws: '', state: 'candidate', loading: false, busy: false, list: [] as Pref[], groups: {} as Record<string, PrefGroup[]>, trend: [] as PrefPeriod[], weekly: false, edits: {} as Record<string, { text: string; scope: string; note: string }> },
@@ -1620,6 +1636,10 @@ const appState = () => ({
   watchDecisionText(p: WatchProposal): string {
     const d = p.decision;
     if (!d) return '';
+    // A copy (same_as) is decided with the proposal it repeats: its note
+    // names that one, and what was applied is on it.
+    const copyOf = !d.result && d.note && /^with [0-9a-f-]{36}$/.test(d.note) ? d.note.slice(5) : '';
+    if (copyOf) return (d.kind === 'accepted' ? 'Accepted' : 'Dismissed') + ' by ' + d.actor + ' ' + this.timeWhen(d.created_at) + ' together with the same proposal ' + copyOf.slice(0, 8);
     return (d.kind === 'accepted' ? 'Accepted' : 'Dismissed') + ' by ' + d.actor + ' ' + this.timeWhen(d.created_at) + this.decisionResult(p) + (d.note ? ': ' + d.note : '');
   },
   // What an accept became: an item, or the change it applied.
@@ -1850,7 +1870,7 @@ const appState = () => ({
   // ---- the apply dialog ----
   openApply(p: WatchProposal) {
     const text = p.target === 'brief' ? String((p.value as { text?: string }).text ?? '') : JSON.stringify(p.value, null, 2);
-    this.applyView = { open: true, p, pv: null, text, edited: false, local: '', note: this.watchNotes[p.id] || '', loading: false, busy: false };
+    this.applyView = { open: true, p, pv: null, text, edited: false, local: '', note: this.watchNotes[p.id] || '', loading: false, busy: false, whole: false };
     this.loadApplyPreview();
   },
   closeApply() { if (!this.applyView.open) return; overlayClosedAt = Date.now(); if (applyTimer) { clearTimeout(applyTimer); applyTimer = null; } this.applyView = { ...this.applyView, open: false, p: null, pv: null }; },
@@ -1891,10 +1911,29 @@ const appState = () => ({
     } finally { if (seq === applySeq) this.applyView.loading = false; }
   },
   applyPretty(raw: unknown): string {
-    if (raw === undefined || raw === null) return '';
-    if (this.applyView.p && this.applyView.p.target === 'brief') return String((raw as { text?: string }).text ?? '');
-    return JSON.stringify(raw, null, 2);
+    return valueText(this.applyView.p ? this.applyView.p.target : '', raw);
   },
+  // The change as a line diff of the settings now against after, unchanged
+  // stretches folded until "Show every line".
+  applyDiff(): DiffRow[] {
+    const pv = this.applyView.pv;
+    if (!pv) return [];
+    const rows = memoDiff(this.applyNow(), this.applyAfter());
+    return this.applyView.whole ? rows : foldSame(rows);
+  },
+  applyDiffCount(): string {
+    const rows = this.applyDiff();
+    const add = rows.filter((r: DiffRow) => r.kind === 'add').length;
+    const del = rows.filter((r: DiffRow) => r.kind === 'del').length;
+    if (add || del) return '+' + add + ' −' + del + ' lines';
+    return this.applyNow() === this.applyAfter() ? 'no line changes' : 'only the line break at the end differs';
+  },
+  applyFolded(): boolean { return !this.applyView.whole && this.applyDiff().some((r: DiffRow) => r.kind === 'fold'); },
+  diffMark(r: DiffRow): string { return r.kind === 'add' ? '+' : (r.kind === 'del' ? '−' : ''); },
+  diffLabel(r: DiffRow): string { return r.kind === 'add' ? 'added' : (r.kind === 'del' ? 'removed' : ''); },
+  // What an accept applied, as the dialog showed it.
+  appliedText(p: WatchProposal): string { return p.decision && p.decision.applied !== undefined ? valueText(p.target, p.decision.applied) : ''; },
+  appliedSummary(p: WatchProposal): string { return p.decision && p.decision.edited ? 'What was applied (edited before applying)' : 'What was applied'; },
   applyNow(): string { const pv = this.applyView.pv; return pv ? this.applyPretty(pv.current) : ''; },
   applyAfter(): string { const pv = this.applyView.pv; return pv ? this.applyPretty(pv.value) : ''; },
   applySourcesText(): string {

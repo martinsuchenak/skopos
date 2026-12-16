@@ -990,6 +990,10 @@
                             <pre class="mt-2 whitespace-pre-wrap font-sans text-zinc-300" x-text="g.head.change"></pre>
                             <p x-show="g.head.why" class="mt-1 text-xs text-zinc-400" x-text="'Why: ' + g.head.why"></p>
                             <p x-show="g.head.decision" class="mt-1 text-xs text-zinc-500" x-text="watchDecisionText(g.head)"></p>
+                            <details x-show="appliedText(g.head)" class="mt-1 text-xs">
+                                <summary class="cursor-pointer text-zinc-400" x-text="appliedSummary(g.head)"></summary>
+                                <pre class="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 font-mono text-zinc-300" x-text="appliedText(g.head)"></pre>
+                            </details>
                             <div class="mt-2 flex flex-wrap items-center gap-1 text-xs">
                                 <span class="text-zinc-500">Items:</span>
                                 <template x-for="it in g.items" :key="it.id">
@@ -2299,6 +2303,10 @@
                                             <p x-show="p.why" class="mt-1 text-zinc-400" x-text="'Why: ' + p.why"></p>
                                             <p x-show="p.evidence && p.evidence.length" class="mt-1 font-mono text-zinc-600" x-text="(p.evidence || []).join(' ')"></p>
                                             <p x-show="p.decision" class="mt-1 text-zinc-500" x-text="watchDecisionText(p)"></p>
+                                            <details x-show="appliedText(p)" class="mt-1">
+                                                <summary class="cursor-pointer text-zinc-400" x-text="appliedSummary(p)"></summary>
+                                                <pre class="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 font-mono text-zinc-300" x-text="appliedText(p)"></pre>
+                                            </details>
                                             <div x-show="p.state === 'open' && canApprove()" class="mt-2 flex flex-wrap items-center gap-2">
                                                 <input type="text" :value="watchNote(p.id)" @input="setWatchNote(p.id, $event.target.value)" class="fld-sm min-w-48 flex-1" autocomplete="off" placeholder="Note (optional)" :aria-label="'Note on the proposal ' + p.name">
                                                 <button type="button" @click="acceptProposal(p)" :disabled="watchBusy" class="btn btn-sm" :aria-label="acceptLabel(p) + ': the proposal ' + p.name" x-text="acceptLabel(p)"></button>
@@ -2441,21 +2449,29 @@
                         </div>
                     </template>
                 </div>
-                <div x-show="applyView.pv" class="grid gap-3 md:grid-cols-2">
-                    <div>
-                        <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Now</h3>
-                        <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 text-xs text-zinc-300" x-text="applyNow()"></pre>
-                        <p x-show="applySourcesText()" class="mt-1 text-xs text-zinc-500" x-text="applySourcesText()"></p>
+                <div x-show="applyView.pv">
+                    <div class="mb-1 flex flex-wrap items-center gap-2">
+                        <h3 class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Now → after</h3>
+                        <span class="text-xs text-zinc-500" x-text="applyDiffCount()"></span>
+                        <button type="button" x-show="applyFolded()" class="btn btn-ghost btn-xs ml-auto" @click="applyView.whole = true">Show every line</button>
                     </div>
-                    <div>
-                        <h3 class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">After</h3>
-                        <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-zinc-900 p-2 text-xs text-zinc-100" x-text="applyAfter()"></pre>
+                    <div class="diff max-h-80 overflow-auto rounded" role="list" aria-label="The settings now against after the change">
+                        <template x-for="(r, i) in applyDiff()" :key="i + '|' + r.kind + '|' + r.a + '|' + r.b">
+                            <div class="diff-row" :class="'diff-' + r.kind" role="listitem">
+                                <span class="diff-num" x-text="r.kind === 'fold' ? '' : (r.a || '')" :title="r.a ? 'line ' + r.a + ' now' : ''"></span>
+                                <span class="diff-num" x-text="r.kind === 'fold' ? '' : (r.b || '')" :title="r.b ? 'line ' + r.b + ' after' : ''"></span>
+                                <span class="diff-mark" aria-hidden="true" x-text="diffMark(r)"></span>
+                                <span x-show="r.kind !== 'fold'" class="diff-text"><span class="sr-only" x-text="diffLabel(r)"></span><span x-text="r.text"></span></span>
+                                <button x-show="r.kind === 'fold'" type="button" class="diff-text diff-fold-btn" @click="applyView.whole = true" x-text="r.kind === 'fold' ? '⋯ ' + r.n + ' unchanged lines' : ''"></button>
+                            </div>
+                        </template>
                     </div>
+                    <p x-show="applySourcesText()" class="mt-1 text-xs text-zinc-500" x-text="applySourcesText()"></p>
                 </div>
                 <div>
                     <label for="apply-value" class="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Edit the change</label>
                     <textarea id="apply-value" rows="8" class="fld w-full font-mono text-xs" spellcheck="false" :value="applyView.text" @input="applyEdit($event.target.value)"></textarea>
-                    <p class="mt-1 text-xs text-zinc-500">Checked as you type, the way a save checks it. The record keeps the watcher's version and what you applied.</p>
+                    <p class="mt-1 text-xs text-zinc-500">Checked as you type, the way a save checks it. The decision keeps the watcher's version and what you applied.</p>
                 </div>
                 <div>
                     <label for="apply-note" class="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Note (optional)</label>

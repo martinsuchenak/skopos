@@ -510,13 +510,15 @@ pull request. A proposal changes nothing until you accept it.
 
   A `brief`, `config` or `pipeline` proposal may carry the change itself
   (its value: the brief's text, the config fields, the pipeline settings).
-  **Review & apply** shows the settings now and after the change, who sets
-  each field today, and what the server's checks say; you may edit the
+  **Review & apply** shows the change as a line diff of the settings now
+  against after (line numbers on both sides, removed lines red, added
+  green, unchanged stretches folded), who sets each field today, and what
+  the server's checks say; you may edit the
   value, then **Accept & apply** saves it through the same checks as the
   settings dialog, with your permissions (config needs the admin
   permission, briefs and the pipeline the approver permission). The
-  decision records what was applied, and the value as edited when you
-  edited it. A change to settings someone saved after the watcher read
+  decision keeps the value applied, shown under an accepted proposal as
+  **What was applied** (marked when you edited it before applying). A change to settings someone saved after the watcher read
   them is marked and must be looked at again. Applying is refused when it
   would give a workspace its first config of its own (it would stop taking
   its workers' files): use the workspace's Setup tab or `skopos workspace

@@ -114,8 +114,12 @@ type Update struct {
 	Note  string `json:"note,omitempty"`
 	// Result: what it became — an inbox item id (repository), or the
 	// change applied: "config:<rev>", "brief:<rev>", "pipeline".
-	Result    string    `json:"result,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Result string `json:"result,omitempty"`
+	// Applied: the value the accept applied — the proposal's value, or the
+	// person's edit of it (Edited). Absent when nothing was applied.
+	Applied   json.RawMessage `json:"applied,omitempty"`
+	Edited    bool            `json:"edited,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
 // WatchRun is a watch run as the item's view shows it.

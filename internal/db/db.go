@@ -443,6 +443,10 @@ END;`); err != nil {
 			return err
 		}
 	}
+	// watch_proposal_updates.applied: the value an accept applied.
+	if err := ensureColumn(db, "watch_proposal_updates", "applied", "TEXT NOT NULL DEFAULT '' CHECK (applied = '' OR json_valid(applied))"); err != nil {
+		return err
+	}
 	return nil
 }
 

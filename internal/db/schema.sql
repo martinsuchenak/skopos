@@ -899,6 +899,9 @@ CREATE TABLE IF NOT EXISTS watch_proposal_updates (
     via          TEXT    NOT NULL DEFAULT '',
     note         TEXT    NOT NULL DEFAULT '',
     result       TEXT    NOT NULL DEFAULT '',
+    -- applied: the value an accept applied (JSON, the proposal's value or
+    -- the person's edit of it); '' = nothing applied.
+    applied      TEXT    NOT NULL DEFAULT '' CHECK (applied = '' OR json_valid(applied)),
     created_ms   INTEGER NOT NULL
 ) STRICT;
 

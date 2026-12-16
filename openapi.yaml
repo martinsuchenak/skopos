@@ -3484,7 +3484,7 @@ paths:
   /api/watch/proposals/{id}/accept:
     post:
       summary: Accept a proposal (approver)
-      description: "A repository proposal opens a new inbox item with the proposal as its brief. A brief, config or pipeline proposal with a value is applied through the service that holds the setting, as the caller (their permission, the save's checks and audit entry), unless apply is false; the decision's result names what it became (config:<revision>, brief:<revision>, pipeline). A change that would be refused leaves the proposal open. Without a value the proposal is only marked. Its open copies on other items (linked through same_as) are accepted with it. Audited as watch.accept."
+      description: "A repository proposal opens a new inbox item with the proposal as its brief. A brief, config or pipeline proposal with a value is applied through the service that holds the setting, as the caller (their permission, the save's checks and audit entry), unless apply is false; the decision's result names what it became (config:<revision>, brief:<revision>, pipeline), its applied holds the value applied and edited says whether it was the caller's edit of the proposal's value. A change that would be refused leaves the proposal open. Without a value the proposal is only marked. Its open copies on other items (linked through same_as) are accepted with it. Audited as watch.accept."
       operationId: watchAccept
       security: [{ BearerAuth: [] }]
       parameters:

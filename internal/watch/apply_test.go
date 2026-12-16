@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -189,7 +190,7 @@ func TestStaleAndMarkOnly(t *testing.T) {
 		t.Fatalf("changed since the watcher read it: %+v %v", pv, err)
 	}
 	got, err := e.svc.Accept(ctx, p.ID, "", "dashboard", ApplyInput{Apply: new(false)})
-	if err != nil || got.Decision.Result != "" {
+	if err != nil || got.Decision.Result != "" || got.Decision.Applied != nil {
 		t.Fatalf("mark only: %+v %v", got, err)
 	}
 	v, _ := e.configs.Get(context.Background(), wsconfig.KindWorkspace, "ws")
@@ -213,18 +214,24 @@ func TestAcceptAppliesPipelineAndBrief(t *testing.T) {
 	if err != nil || got.Decision.Result != "pipeline" {
 		t.Fatalf("pipeline: %+v %v", got, err)
 	}
+	if !bytes.Equal(got.Decision.Applied, got.Value) || got.Decision.Edited {
+		t.Fatalf("the decision keeps the value applied: %s (edited %v)", got.Decision.Applied, got.Decision.Edited)
+	}
 	v, _ := e.pipes.Get(context.Background(), pipeline.KindWorkspace, "ws")
 	if v.Own.Stages["review"].Members[0].Runner != "codex" || v.Own.Stages["plan"].Members[0].Runner != "claude" || v.Own.Watch == nil {
 		t.Fatalf("the rest of the settings stay: %+v", v.Own)
 	}
 
 	b := e.propose(t, "", map[string]any{"target": "brief", "name": "security", "change": "c", "value": `{"text":"Check the auth paths."}`})
-	got, err = e.svc.Accept(ctx, b.ID, "", "dashboard", ApplyInput{})
+	got, err = e.svc.Accept(ctx, b.ID, "", "dashboard", ApplyInput{Value: json.RawMessage(`{"text":"Check the auth paths and sessions."}`)})
 	if err != nil || !strings.HasPrefix(got.Decision.Result, "brief:") {
 		t.Fatalf("brief: %+v %v", got, err)
 	}
+	if !got.Decision.Edited || !strings.Contains(string(got.Decision.Applied), "and sessions") {
+		t.Fatalf("the decision keeps the edit applied: %s (edited %v)", got.Decision.Applied, got.Decision.Edited)
+	}
 	bv, err := e.pipes.Brief(context.Background(), pipeline.KindWorkspace, "ws", "security")
-	if err != nil || bv.Body != "Check the auth paths." {
+	if err != nil || bv.Body != "Check the auth paths and sessions." {
 		t.Fatalf("the brief: %+v %v", bv, err)
 	}
 }
