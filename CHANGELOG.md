@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.0] — 2026-12-16
+
+### Added
+
+- **Refresh** for watcher proposals made before proposals carried their
+  change: the Watcher view counts them and **Refresh them** watches their
+  items again, and each watch proposes those proposals again with the change
+  attached, linked to the old ones. Accepting the new proposal settles the
+  old one with it. API: `GET|POST /api/watch/refresh`; the watch reads them
+  as `to_value` in `watch_record`.
+
 ## [0.57.0] — 2026-12-16
 
 ### Added
