@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.2] — 2026-12-17
+
+### Fixed
+
+- **Refresh them** counted a proposal again after its watch repeated it
+  without a value (when no setting can express the change), and each
+  refresh added another copy. A proposal is now counted only when a watch
+  from before proposals carried their change made it, and only until a
+  later proposal repeats it.
+- The Workers list on a phone: rows were rebuilt, and online workers
+  reordered, on every poll that brought a heartbeat, so taps were lost and
+  rows moved under the finger. Rows now stay in place (busy, then idle and
+  paused by name), and offline workers fold under one button. The run
+  history in an item's preview no longer rebuilds a live run's row on each
+  heartbeat.
+
 ## [0.58.1] — 2026-12-17
 
 ### Fixed
