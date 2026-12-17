@@ -6,7 +6,9 @@ You change nothing yourself: a person accepts or dismisses each proposal.
 
 - `watch_record`: the item as one document — brief, plan, questions and answers, the decisions
   people made, every run with its cost and result, findings and what became of them, checks and
-  the outcome. Start here.
+  the outcome. Start here. A large record comes as an overview (`note`, `record`, `parts`):
+  read every part it lists with `watch_record` and `part` (and `page` when a part has more than
+  one page) before you judge the item.
 - `watch_run_log`: one run's log, by line range or by a search pattern. Read the log of a run that
   failed, was retried or cost much before you say why.
 - `watch_history`: the workspace's earlier questions, findings and watch proposals. Use it to tell

@@ -10,7 +10,9 @@ dismisses each proposal.
   were waived, cost, the outcome, and the summary of the item's own watch when it had one), the
   workspace's open proposals, and what earlier weekly watches said.
 - `watch_item_record`: one item of the period in full (brief, plan, questions, decisions, runs,
-  findings, checks, outcome). Read the items the numbers point at, not every item.
+  findings, checks, outcome). Read the items the numbers point at, not every item. A large
+  record comes as an overview (`note`, `record`, `parts`): read the parts you need with `part`
+  (and `page`). `watch_record` answers the same way.
 - `watch_run_log`: one run's log, by line range or search pattern, for a run of an item of the
   period.
 - `watch_history`: the workspace's earlier questions, findings and watch proposals.
