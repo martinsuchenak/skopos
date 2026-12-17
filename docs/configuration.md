@@ -531,7 +531,9 @@ pull request. A proposal changes nothing until you accept it.
   watched again (one watch per item, on the watcher's runner, outside the
   day's budget), and the watch proposes each of those proposals again with
   its value, linked to the old one. Accepting the new proposal settles the
-  old one with it; one that no longer holds becomes an observation instead.
+  old one with it; one that no longer holds becomes an observation instead,
+  and one no setting can express is proposed again without a value. Either
+  way the old proposal is answered and no longer counted.
   API: `GET|POST /api/watch/refresh`.
 
   The same through the API: `POST /api/watch/proposals/{id}/preview`

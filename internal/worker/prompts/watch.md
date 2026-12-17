@@ -41,7 +41,8 @@ When `watch_record` lists `to_value`, those are this item's open proposals made 
 carried its change. Propose each one again first: the same `target` and `name`, its `value`
 written against `settings`, and `same_as` its id, so accepting yours settles it. Keep its `change`
 and `why` unless `settings` shows it is partly done. One that no longer holds (`settings` already
-has it, or it was wrong) is an observation of kind `other` naming its id, not a proposal. Then add
+has it, or it was wrong) is an observation of kind `other` naming its id, not a proposal. One that
+holds but that no setting can express is proposed again without a `value`, `same_as` its id. Then add
 only what the earlier watches missed.
 
 Friction that was the item's own (a real unknown, a change of mind) is an observation, not a

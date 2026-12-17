@@ -21,10 +21,14 @@ import (
 const maxRefresh = 50
 
 // toValueWhere narrows a proposals query to open brief, config and
-// pipeline proposals of a watch run without a value that no proposal with
-// a value repeats yet, on a closed work item.
+// pipeline proposals without a value, made by a watch that never saw the
+// settings (no watch_seen row: before proposals could carry the change),
+// that no later proposal repeats yet, on a closed work item. A repeat
+// answers it even without a value: the watch had none the settings can
+// express, and asking again would only add copies.
 const toValueWhere = ` AND p.target IN ('brief', 'config', 'pipeline') AND p.value = '' AND p.run_id <> '' AND u.kind IS NULL
-	AND NOT EXISTS (SELECT 1 FROM watch_proposals q WHERE q.same_as = p.id AND q.value <> '')
+	AND NOT EXISTS (SELECT 1 FROM watch_seen ws WHERE ws.run_id = p.run_id)
+	AND NOT EXISTS (SELECT 1 FROM watch_proposals q WHERE q.same_as = p.id)
 	AND EXISTS (SELECT 1 FROM inbox_items i WHERE i.id = p.item_id AND i.kind = '' AND i.status IN ('done', 'discarded'))`
 
 // toValue is an item's proposals a watch is asked to give a value.
