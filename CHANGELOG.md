@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.1] — 2026-12-17
+
+### Fixed
+
+- A watch of a large item could not read the item: `watch_record` answered
+  it in one piece, larger than an agent CLI accepts from a tool, so the
+  watch judged from its history alone and a refresh gave its proposals no
+  value. A record over 60 KB now comes as an overview with the parts that
+  fit (`to_value` and earlier watches first) and a list of the others,
+  read with `part` and `page`; `watch_item_record` answers the same way.
+
 ## [0.58.0] — 2026-12-16
 
 ### Added
