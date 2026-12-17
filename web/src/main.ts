@@ -473,6 +473,8 @@ const appState = () => ({
   // = until resumed).
   // Rows whose details are folded out, by worker id (several may be open).
   workerFold: {} as Record<string, boolean>,
+  // Offline workers are folded under one button below the online ones.
+  workersOfflineOpen: false,
   // The pause dialog: open while pausingWorker names a worker.
   pausingWorker: '',
   pauseForm: { for: '2h', reason: '' },
@@ -4790,13 +4792,19 @@ const appState = () => ({
       const row = byWorker.get(entry[0]);
       if (row && differing.length) row.factsWarning = 'Runner ' + differing.join(', ') + ' is a different provider or model on another worker.';
     }
-    // Online first (busy, idle), then offline; newest activity within each.
+    // Busy first, then idle and paused, by name: an online worker's last
+    // seen moves with every poll, and a list ordered by it moved rows under
+    // the reader's finger. Offline workers last, newest first (their times
+    // no longer move).
     const rank: Record<string, number> = { busy: 0, idle: 1, paused: 1, offline: 2 };
     this.workers = Array.from(byWorker.values()).sort((a: WorkerRow, b: WorkerRow) => {
       const ra = rank[this.workerStatusLabel(a)] ?? 3, rb = rank[this.workerStatusLabel(b)] ?? 3;
       if (ra !== rb) return ra - rb;
-      const la = a.lastSeen || a.lastActive, lb = b.lastSeen || b.lastActive;
-      return la < lb ? 1 : -1;
+      if (ra === 2) {
+        const la = a.lastSeen || a.lastActive, lb = b.lastSeen || b.lastActive;
+        if (la !== lb) return la < lb ? 1 : -1;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
     // Only now: cleared before the rows are in, "no workers yet" would show
     // for a moment on every load, and can stay when the page is in the
@@ -4804,6 +4812,16 @@ const appState = () => ({
     this.workersLoading = false;
   },
   // The line above the list: how many workers, by state.
+  workersOffline(): number { return this.workers.filter((w: WorkerRow) => this.workerStatusLabel(w) === 'offline').length; },
+  // The rows shown: offline ones only while unfolded.
+  workersShown(): WorkerRow[] {
+    return this.workersOfflineOpen ? this.workers : this.workers.filter((w: WorkerRow) => this.workerStatusLabel(w) !== 'offline');
+  },
+  workersOfflineLabel(): string {
+    const n = this.workersOffline();
+    return (this.workersOfflineOpen ? 'Hide ' : 'Show ') + n + ' offline worker' + (n === 1 ? '' : 's');
+  },
+  toggleWorkersOffline() { this.workersOfflineOpen = !this.workersOfflineOpen; },
   workersSummary(): string {
     const n: Record<string, number> = {};
     let unhealthy = 0;
