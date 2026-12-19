@@ -29,7 +29,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -o /app/bin/skopos .
 
 # Runtime stage: keep in step with Dockerfile.release.
-FROM alpine:3.24
+FROM alpine:3.25
 
 # UID 1000: skopos.nomad runs Litestream as 1000:1000 on the same files.
 # git: the code index's server-side refresher clones and pulls the
