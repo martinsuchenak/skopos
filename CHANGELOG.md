@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.3] — 2026-12-24
+
+### Security
+
+- **The Docker image carries busybox with its latest fixes**
+  (CVE-2026-124747 and CVE-2026-38755, high; CVE-2025-60876, medium). The
+  0.58.2 image has the vulnerable version. The binaries are not affected.
+
+### Changed
+
+- **The Docker image is based on Alpine 3.25** (was 3.24).
+- `http://localhost…` and `http://127.0.0.1…` addresses in an item's text
+  are links in the dashboard, like other addresses.
+- **Dependency updates:** `goldmark` v2.2.1, `paularlott/mcp` v0.42.0;
+  `modernc.org/libc` v1.80.1, the version `modernc.org/sqlite` v1.64.0
+  pins. On the dashboard's build side, `@codemirror/view` 6.44.4, `vite`
+  8.4.5, `typescript` 7.1.2 and Bun 1.5.0.
+
 ## [0.58.2] — 2026-12-17
 
 ### Fixed
