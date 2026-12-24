@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -53,4 +54,23 @@ func TestRenderMarkdownEmpty(t *testing.T) {
 	if out := RenderMarkdown(""); out != "" {
 		t.Fatalf("empty input should render empty, got %q", out)
 	}
+}
+
+// TestRenderMarkdownConcurrent: requests share one parser and one renderer
+// (run with -race).
+func TestRenderMarkdownConcurrent(t *testing.T) {
+	source := "# T\n\n~~a~~ https://example.com\n\n- [x] done\n\n| h |\n| --- |\n| [l][r] |\n\n[r]: https://example.com/r\n"
+	want := RenderMarkdown(source)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 50 {
+				if got := RenderMarkdown(source); got != want {
+					t.Errorf("concurrent render differs:\n%s", got)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

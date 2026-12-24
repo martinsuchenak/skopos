@@ -6,8 +6,9 @@ import (
 	"sync"
 
 	"github.com/microcosm-cc/bluemonday"
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/v2/extension"
+	"github.com/yuin/goldmark/v2/parser"
+	mdhtml "github.com/yuin/goldmark/v2/renderer/html"
 )
 
 // Markdown rendering for the dashboard (docs/design/inbox.md, decision 8).
@@ -25,13 +26,15 @@ import (
 // CSP (script-src 'self') remains the backstop, not the only layer.
 var (
 	renderOnce sync.Once
-	md         goldmark.Markdown
+	mdParser   parser.Parser
+	mdRenderer mdhtml.Renderer
 	sanitizer  *bluemonday.Policy
 )
 
 func initRenderers() {
 	renderOnce.Do(func() {
-		md = goldmark.New(goldmark.WithExtensions(extension.GFM))
+		mdParser = parser.New(parser.WithExtensions(extension.NewGFMParser()))
+		mdRenderer = mdhtml.New(mdhtml.WithExtensions(extension.NewGFMHTMLRenderer()))
 		sanitizer = bluemonday.UGCPolicy()
 	})
 }
@@ -40,7 +43,8 @@ func initRenderers() {
 func RenderMarkdown(source string) string {
 	initRenderers()
 	var buf bytes.Buffer
-	if err := md.Convert([]byte(source), &buf); err != nil {
+	src := []byte(source)
+	if err := mdRenderer.Render(&buf, src, mdParser.Parse(src)); err != nil {
 		// Rendering should never fail for in-memory output; degrade to fully
 		// escaped source rather than showing nothing (or unsanitized HTML).
 		return html.EscapeString(source)
