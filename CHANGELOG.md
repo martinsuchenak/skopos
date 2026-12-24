@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.4] — 2026-12-24
+
+### Fixed
+
+- **Semantic search covers large repositories after one push.** Embedding
+  stopped after 102,400 symbols and continued only with the next push.
+- **Embedding continues after an error.** When the embeddings endpoint or the
+  vector store fails, the server tries again by itself, from 10 seconds up to
+  every hour, until it gets through.
+- A failed read of an index's embedding model version no longer drops the
+  workspace's vectors.
+
 ## [0.58.3] — 2026-12-24
 
 ### Security
