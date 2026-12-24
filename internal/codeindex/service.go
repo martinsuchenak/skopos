@@ -30,6 +30,8 @@ type Service struct {
 	// embedGate: whether a workspace may use the embeddings endpoint at
 	// all (embed.go); nil = every workspace may.
 	embedGate EmbeddingsGate
+	// embedPerPass is how many symbols one embedding pass takes (0 = 1024).
+	embedPerPass int
 }
 
 func NewService(store *Store) *Service {

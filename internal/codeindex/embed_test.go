@@ -3,11 +3,13 @@ package codeindex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -404,5 +406,212 @@ func TestEmbeddingManagerRunsAgainWhenAskedMidPass(t *testing.T) {
 			t.Fatalf("the second pass must apply the refusal: idle=%v note=%q embedded=%v", idle, note, svc.Embedded(context.Background(), "ws"))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// flakyEmbedder fails the first calls, then works; empty > 0 makes it return
+// that many empty vectors per call instead.
+type flakyEmbedder struct {
+	RandomEmbedder
+	fail  atomic.Int64
+	empty int
+	calls atomic.Int64
+}
+
+func (f *flakyEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	f.calls.Add(1)
+	if f.fail.Add(-1) >= 0 {
+		return nil, errors.New("503 Service Unavailable")
+	}
+	vecs, err := f.RandomEmbedder.Embed(ctx, texts)
+	for i := 0; i < f.empty && i < len(vecs); i++ {
+		vecs[i] = nil
+	}
+	return vecs, err
+}
+
+func waitEmbedIdle(t *testing.T, m *EmbeddingManager) {
+	t.Helper()
+	waitEmbed(t, "the job to end", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.jobs) == 0
+	})
+}
+
+func waitEmbed(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// countingStore is a vector store in memory that says every listed symbol is
+// missing until it was added, and counts what it holds.
+type countingStore struct {
+	VectorStore
+	mu   sync.Mutex
+	have map[int64]bool
+}
+
+func (c *countingStore) Missing(_ context.Context, _ string, ids []int64) ([]int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []int64
+	for _, id := range ids {
+		if !c.have[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (c *countingStore) Add(_ context.Context, _ string, ids []int64, _ [][]float32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, id := range ids {
+		c.have[id] = true
+	}
+	return nil
+}
+
+func (c *countingStore) Count(context.Context, string) (int64, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(len(c.have)), true, nil
+}
+
+// smallEmbedder answers with one-number vectors: the test is about how many.
+type smallEmbedder struct{}
+
+func (smallEmbedder) Model() string { return "small" }
+func (smallEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	vecs := make([][]float32, len(texts))
+	for i := range vecs {
+		vecs[i] = []float32{1}
+	}
+	return vecs, nil
+}
+
+// One push of a large repository is embedded to the end, past the 100 passes
+// where the job once stopped (102,400 symbols; here a pass takes 8).
+func TestEmbeddingManagerDrainsLargeWorkspace(t *testing.T) {
+	store := newTestStore(t)
+	buildInto(t, store, embedRepo(t), "main")
+	db, err := store.DB("ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 1000
+	if _, err := db.Exec(`
+		WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM c WHERE i < ?)
+		INSERT INTO symbols (hash, name, kind, line, start_byte, end_byte)
+		SELECT (SELECT hash FROM symbols LIMIT 1), 'fn' || i, 'func', i, i, i FROM c`, total); err != nil {
+		t.Fatal(err)
+	}
+	var want int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM symbols WHERE kind = 'func' AND name != ''`).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store)
+	vectors := &countingStore{have: map[int64]bool{}}
+	svc.vectors = vectors
+	svc.embedPerPass = 8
+	m := NewEmbeddingManager(svc, smallEmbedder{})
+	m.Enqueue("ws")
+	waitEmbedIdle(t, m)
+	if len(vectors.have) != want || want < total {
+		t.Fatalf("embedded %d of %d symbols", len(vectors.have), want)
+	}
+}
+
+// A failed pass is recorded and tried again without another push.
+func TestEmbeddingManagerRetriesAfterFailure(t *testing.T) {
+	store := newTestStore(t)
+	buildInto(t, store, embedRepo(t), "main")
+	svc := NewService(store)
+	emb := &flakyEmbedder{RandomEmbedder: RandomEmbedder{Dims: 16}}
+	emb.fail.Store(3)
+	m := NewEmbeddingManager(svc, emb)
+	m.retryDelays = []time.Duration{time.Millisecond, 2 * time.Millisecond}
+	var failures atomic.Int64
+	m.SetErrorHandler(func(string, error) { failures.Add(1) })
+	m.Enqueue("ws")
+	waitEmbedIdle(t, m)
+	if failures.Load() != 3 || !svc.Embedded(context.Background(), "ws") {
+		t.Fatalf("failures %d (want 3), embedded %v", failures.Load(), svc.Embedded(context.Background(), "ws"))
+	}
+	if note, _ := store.GetMeta("ws", "embedding_error"); note != "" {
+		t.Fatalf("a success clears the error: %q", note)
+	}
+}
+
+// A push while a job waits to retry starts the retry at once.
+func TestEmbeddingManagerEnqueueEndsRetryWait(t *testing.T) {
+	store := newTestStore(t)
+	buildInto(t, store, embedRepo(t), "main")
+	svc := NewService(store)
+	emb := &flakyEmbedder{RandomEmbedder: RandomEmbedder{Dims: 16}}
+	emb.fail.Store(1)
+	m := NewEmbeddingManager(svc, emb)
+	m.retryDelays = []time.Duration{time.Hour}
+	m.Enqueue("ws")
+	waitEmbed(t, "the retry wait", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.waiting["ws"] != nil
+	})
+	if note, _ := store.GetMeta("ws", "embedding_error"); !strings.Contains(note, "503") {
+		t.Fatalf("the status names the failure while waiting: %q", note)
+	}
+	m.Enqueue("ws")
+	waitEmbedIdle(t, m)
+	if !svc.Embedded(context.Background(), "ws") {
+		t.Fatal("not embedded after the second push")
+	}
+}
+
+// Empty vectors are not stored, so they are not progress: the job waits
+// instead of asking for them over and over.
+func TestEmbeddingEmptyVectorsAreNotProgress(t *testing.T) {
+	store := newTestStore(t)
+	buildInto(t, store, embedRepo(t), "main")
+	svc := NewService(store)
+	emb := &flakyEmbedder{RandomEmbedder: RandomEmbedder{Dims: 16}, empty: 1}
+	ctx := context.Background()
+	if n, err := svc.EmbedPending(ctx, "ws", emb); err != nil || n != 1 {
+		t.Fatalf("one of the two symbols is kept: %d %v", n, err)
+	}
+	if n, err := svc.EmbedPending(ctx, "ws", emb); err == nil || n != 0 || !strings.Contains(err.Error(), "empty vectors") {
+		t.Fatalf("only the empty one is left: %d %v", n, err)
+	}
+}
+
+// A version that cannot be read is not a changed one: the vectors stay.
+func TestEmbeddingVersionReadErrorKeepsVectors(t *testing.T) {
+	store := newTestStore(t)
+	buildInto(t, store, embedRepo(t), "main")
+	svc := NewService(store)
+	emb := &RandomEmbedder{Dims: 16}
+	ctx := context.Background()
+	if _, err := svc.EmbedPending(ctx, "ws", emb); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.DB("ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE meta RENAME TO meta_away`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EmbedPending(ctx, "ws", emb); err == nil {
+		t.Fatal("an unreadable version must fail the pass")
+	}
+	if !svc.Embedded(ctx, "ws") {
+		t.Fatal("the vectors were dropped")
 	}
 }

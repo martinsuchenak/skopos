@@ -300,6 +300,12 @@ Embeddings are computed in the background after each push. `code_search` and
 `/search?semantic=true` then fuse full-text and vector results with Reciprocal
 Rank Fusion.
 
+When the embeddings endpoint or the vector store fails, the server tries again
+after 10 seconds, then 1, 5 and 15 minutes, then every hour, and continues
+where it stopped. A push starts the next try at once. `skopos index status`
+shows the last error until a pass gets through. A server restart ends the
+retries: the next push of the workspace continues.
+
 Vector storage is pluggable (`VectorStore` interface):
 
 - **`sqlite` (default)** — brute-force cosine over BLOBs in the per-workspace

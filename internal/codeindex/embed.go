@@ -3,6 +3,7 @@ package codeindex
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -135,7 +136,17 @@ func embeddingVersionFor(embedder Embedder) string {
 // policy changed since they were built, so the pass rebuilds from scratch.
 func (s *Service) ensureEmbeddingVersion(workspace string, embedder Embedder) error {
 	current := embeddingVersionFor(embedder)
-	if stored, ok := s.store.GetMeta(workspace, "embedding_version"); ok && stored == current {
+	db, err := s.store.DB(workspace)
+	if err != nil {
+		return err
+	}
+	var stored string
+	err = db.QueryRow(`SELECT value FROM meta WHERE key = 'embedding_version'`).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Not read is not changed: the vectors stay.
+		return fmt.Errorf("reading the embedding version: %w", err)
+	}
+	if stored == current {
 		return nil
 	}
 	if n, exists, err := s.vectors.Count(context.Background(), workspace); err == nil && exists && n > 0 {
@@ -145,8 +156,7 @@ func (s *Service) ensureEmbeddingVersion(workspace string, embedder Embedder) er
 	}
 	// Stamp immediately, not on success: a multi-pass drain re-enters this
 	// check between passes and must not drop the vectors pass one just wrote.
-	_ = s.store.SetMeta(workspace, "embedding_version", current)
-	return nil
+	return s.store.SetMeta(workspace, "embedding_version", current)
 }
 
 // RecordEmbeddingSuccess stamps the version and clears any pass error.
@@ -234,7 +244,10 @@ func (s *Service) EmbedPending(ctx context.Context, workspace string, embedder E
 		return 0, err
 	}
 	const page = 512
-	const perPass = 1024
+	perPass := s.embedPerPass
+	if perPass <= 0 {
+		perPass = 1024
+	}
 
 	var toEmbedIDs []int64
 	cursor := int64(0)
@@ -352,7 +365,20 @@ func (s *Service) EmbedPending(ctx context.Context, workspace string, embedder E
 				if err == nil {
 					err = s.vectors.Add(ctx, workspace, toEmbedIDs[start:end], vecs)
 				}
-				results <- result{end - start, err}
+				// The store leaves empty vectors out: only what it kept is
+				// progress, or the manager would ask for the rest forever.
+				kept := 0
+				for _, v := range vecs {
+					if len(v) > 0 {
+						kept++
+					}
+				}
+				if err == nil && kept < end-start {
+					err = fmt.Errorf("embedding endpoint returned %d empty vectors of %d", end-start-kept, end-start)
+				} else if err != nil {
+					kept = 0
+				}
+				results <- result{kept, err}
 			}
 		}()
 	}
@@ -375,7 +401,6 @@ func (s *Service) EmbedPending(ctx context.Context, workspace string, embedder E
 			if firstErr == nil {
 				firstErr = r.err
 			}
-			continue
 		}
 		done += r.n
 	}
@@ -564,10 +589,27 @@ type EmbeddingManager struct {
 	mu    sync.Mutex
 	jobs  map[string]bool
 	again map[string]bool // a pass was asked for while one was running
+	// waiting holds a channel per workspace whose job waits to retry; closing
+	// it starts the retry at once.
+	waiting map[string]chan struct{}
+	// retryDelays are the waits after failed passes in a row; the last one
+	// repeats until a pass gets through.
+	retryDelays []time.Duration
+}
+
+// embedRetryDelays: an endpoint or vector store that restarts is back within
+// the first ones; the last keeps a longer outage cheap.
+var embedRetryDelays = []time.Duration{
+	10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour,
 }
 
 func NewEmbeddingManager(service *Service, embedder Embedder) *EmbeddingManager {
-	return &EmbeddingManager{service: service, embedder: embedder, jobs: map[string]bool{}, again: map[string]bool{}}
+	return &EmbeddingManager{
+		service: service, embedder: embedder,
+		jobs: map[string]bool{}, again: map[string]bool{},
+		waiting:     map[string]chan struct{}{},
+		retryDelays: embedRetryDelays,
+	}
 }
 
 // SetErrorHandler installs a callback for background pass failures; without
@@ -585,7 +627,12 @@ func (m *EmbeddingManager) Enqueue(workspace string) {
 		// A pass is running: ask for one more after it. What changed since
 		// it started (a commit, the workspace's policy) must not be missed
 		// because it was already past that point.
+		// A job waiting to retry goes on now.
 		m.again[workspace] = true
+		if wake, ok := m.waiting[workspace]; ok {
+			close(wake)
+			delete(m.waiting, workspace)
+		}
 		m.mu.Unlock()
 		return
 	}
@@ -603,27 +650,61 @@ func (m *EmbeddingManager) Enqueue(workspace string) {
 				m.Enqueue(workspace)
 			}
 		}()
-		// Loop until the pending set is drained (commits race the worker).
-		for i := 0; i < 100; i++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			n, err := m.service.EmbedPending(ctx, workspace, m.embedder)
-			cancel()
-			if errors.Is(err, ErrEmbeddingsHeld) {
-				return // the policy keeps this workspace away from the endpoint
-			}
-			if err != nil {
-				m.service.RecordEmbeddingError(workspace, err)
-				if m.onError != nil {
-					m.onError(workspace, err)
-				}
-				return
-			}
-			if n == 0 {
-				m.service.RecordEmbeddingSuccess(workspace, m.embedder)
-				return
-			}
-		}
+		m.drain(workspace)
 	}()
+}
+
+// drain runs passes until nothing is left to embed. A failed pass is recorded
+// and tried again after a wait; a pass that embeds something starts the waits
+// from the first one again.
+func (m *EmbeddingManager) drain(workspace string) {
+	failures := 0
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		n, err := m.service.EmbedPending(ctx, workspace, m.embedder)
+		cancel()
+		switch {
+		case errors.Is(err, ErrEmbeddingsHeld):
+			return // the policy keeps this workspace away from the endpoint
+		case err != nil:
+			m.service.RecordEmbeddingError(workspace, err)
+			if m.onError != nil {
+				m.onError(workspace, err)
+			}
+			m.waitRetry(workspace, m.retryDelays[min(failures, len(m.retryDelays)-1)])
+			failures++
+		case n == 0:
+			m.service.RecordEmbeddingSuccess(workspace, m.embedder)
+			return
+		default:
+			failures = 0
+		}
+	}
+}
+
+// waitRetry waits for d, or until the workspace is enqueued again.
+func (m *EmbeddingManager) waitRetry(workspace string, d time.Duration) {
+	m.mu.Lock()
+	if m.again[workspace] { // asked for during the failed pass
+		delete(m.again, workspace)
+		m.mu.Unlock()
+		return
+	}
+	wake := make(chan struct{})
+	m.waiting[workspace] = wake
+	m.mu.Unlock()
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-wake:
+	}
+	// The next pass covers whatever was asked for during the wait.
+	m.mu.Lock()
+	delete(m.waiting, workspace)
+	delete(m.again, workspace)
+	m.mu.Unlock()
 }
 
 // RandomEmbedder is a deterministic test embedder: hash-seeded pseudo-random
