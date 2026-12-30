@@ -8,7 +8,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/odvcencio/gotreesitter v0.59.0
-	github.com/paularlott/cli v0.10.3
+	github.com/paularlott/cli v0.11.0
 	github.com/paularlott/logger v0.4.0
 	github.com/paularlott/mcp v0.42.0
 	github.com/yuin/goldmark/v2 v2.2.1
@@ -20,7 +20,7 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
-	github.com/ncruces/go-strftime v1.2.2 // indirect
+	github.com/ncruces/go-strftime v1.3.0 // indirect
 	github.com/paularlott/jsonrpc v0.4.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/net v0.65.0 // indirect
