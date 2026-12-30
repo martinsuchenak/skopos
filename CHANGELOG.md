@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.58.5] — 2026-12-30
+
+### Changed
+
+- **Dependency updates:** `paularlott/cli` v0.11.0 and
+  `ncruces/go-strftime` v1.3.0. On the dashboard's build side,
+  `@codemirror/view` 6.44.5 and `vite` 8.4.6.
+
 ## [0.58.4] — 2026-12-24
 
 ### Fixed
