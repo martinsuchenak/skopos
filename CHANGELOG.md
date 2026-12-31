@@ -10,7 +10,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 in keeps using it, as before. The Docker image now listens on every interface,
 so a container without `SKOPOS_API_KEY` no longer starts, and its
 `SERVER_HOST` wins over `server.host` in a mounted config file. On a machine
-with no server, re-run `skopos install` with `--workflow local`.
+with no server, re-run `skopos install` with `--workflow local`; that also
+undoes an install without it.
 
 ### Changed
 
@@ -34,6 +35,9 @@ with no server, re-run `skopos install` with `--workflow local`.
   status reporting was off, and reports were spread over several sessions.
 - `skopos setup` and the remote guide print `skopos install` commands that
   work: they lacked `--agent`.
+- `skopos setup` stops when its input ends. With no server to reach, "Try
+  again?" repeated for ever in a script.
+- `skopos install` refuses an unknown `--workflow` before it writes anything.
 - Updating the client config keeps the other settings of its `[client]`
   section, such as `capture`.
 

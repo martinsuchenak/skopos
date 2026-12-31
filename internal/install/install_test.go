@@ -622,10 +622,39 @@ func TestInstallConnectsClientByDefault(t *testing.T) {
 			}
 		}
 	})
+	t.Run("local after a default install", func(t *testing.T) {
+		fresh(t, "")
+		installed(t, Options{APIKey: "k1"})
+		config, common, actions := installed(t, Options{Workflow: "local"})
+		if strings.Contains(config, "server_url") || strings.Contains(config, "k1") || strings.Contains(common, "k1") {
+			t.Errorf("still connected: config %q", config)
+		}
+		if !strings.Contains(actions, "local mode") {
+			t.Errorf("actions: %s", actions)
+		}
+		// Another server's connection is not this install's to remove.
+		before := "[client]\nserver_url = \"https://s.example.com\"\n"
+		fresh(t, before)
+		config, _, actions = installed(t, Options{Workflow: "local"})
+		if config != before || !strings.Contains(actions, "still in remote mode") {
+			t.Errorf("config %q\nactions %s", config, actions)
+		}
+	})
+	t.Run("installing again changes nothing", func(t *testing.T) {
+		fresh(t, "")
+		first, hooks, _ := installed(t, Options{APIKey: "k1"})
+		again, hooksAgain, _ := installed(t, Options{APIKey: "k1"})
+		if first != again || hooks != hooksAgain {
+			t.Errorf("config %q, then %q; hooks equal: %v", first, again, hooks == hooksAgain)
+		}
+	})
 	t.Run("unknown workflow", func(t *testing.T) {
 		fresh(t, "")
 		if _, err := Install(Options{Agent: "claude-code", Workflow: "remot"}); err == nil {
 			t.Error("a misspelt workflow is refused")
+		}
+		if left, _ := os.ReadDir(os.Getenv("HOME")); len(left) != 0 {
+			t.Errorf("refused after writing %v", left)
 		}
 	})
 }

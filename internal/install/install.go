@@ -110,7 +110,8 @@ type Options struct {
 	// Workflow configures the client side per install: "remote" writes the
 	// shared global client config (connection info) and bakes this agent's
 	// API key into its hook scripts so CLI calls authenticate as the agent;
-	// "local" touches nothing (per-repo local indexing). Empty = remote for a
+	// "local" is per-repo local indexing: a client config that points at this
+	// server, from an earlier install, stops doing so. Empty = remote for a
 	// global install, except that a client config which already names another
 	// server, or this one when no key is given, is kept. A project-scope
 	// install without it writes no client config: that file is outside the
@@ -137,6 +138,11 @@ func Install(o Options) ([]Result, error) {
 	targets, err := resolveAgents(o.Agent)
 	if err != nil {
 		return nil, err
+	}
+	switch o.Workflow {
+	case "", "remote", "local":
+	default: // before anything is written
+		return nil, fmt.Errorf("unknown --workflow %q (remote or local)", o.Workflow)
 	}
 	if o.URL == "" {
 		o.URL = DefaultURL
@@ -185,9 +191,11 @@ func applyWorkflow(agent string, o Options, actions *[]string) error {
 	server := baseURL(o.URL)
 	global := filepath.Join(GlobalConfigDir(), "skopos-config.toml")
 	switch o.Workflow {
-	case "remote":
 	case "local":
-		return nil
+		if o.Scope == "project" {
+			return nil
+		}
+		return disconnectClient(global, server, o.DryRun, actions)
 	case "":
 		if o.Scope == "project" {
 			*actions = append(*actions, "client config left alone (project scope): for the hooks and the skopos CLI to use the server, run skopos setup --global, or add --workflow remote")
@@ -202,8 +210,6 @@ func applyWorkflow(agent string, o Options, actions *[]string) error {
 			*actions = append(*actions, fmt.Sprintf("client config already points at %s (%s)", current, global))
 			return nil
 		}
-	default:
-		return fmt.Errorf("unknown --workflow %q (remote or local)", o.Workflow)
 	}
 	if o.DryRun {
 		*actions = append(*actions, "would write global client config and per-agent hook credentials")
@@ -1172,6 +1178,34 @@ func clientServerURL(path string) string {
 	return ""
 }
 
+// disconnectClient takes server's address and key out of the client config
+// at path, so the hooks and the CLI are back in local mode. A config that
+// names another server is somebody's choice: it stays, and that is said.
+func disconnectClient(path, server string, dryRun bool, actions *[]string) error {
+	current := clientServerURL(path)
+	if current == "" {
+		return nil
+	}
+	if current != server {
+		*actions = append(*actions, fmt.Sprintf("client config kept: %s points at %s, so this machine is still in remote mode (remove server_url there for local mode)", path, current))
+		return nil
+	}
+	if dryRun {
+		*actions = append(*actions, "would take "+server+" out of "+path+" (local mode)")
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	updated, _ := replaceClientSection(string(raw), "[client]\n")
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
+		return fmt.Errorf("writing global client config: %w", err)
+	}
+	*actions = append(*actions, "took "+server+" out of "+path+" (local mode)")
+	return nil
+}
+
 // WriteClientConfig creates or updates the [client] section at path,
 // preserving the rest of the file, that section's other keys included.
 // Owner-only permissions on every write: the file may embed an API key.
@@ -1184,10 +1218,10 @@ func WriteClientConfig(path, serverURL, apiKey string) error {
 	}
 	updated, existed := replaceClientSection(existing, block)
 	if !existed {
-		if existing != "" && !strings.HasSuffix(existing, "\n") {
-			existing += "\n"
+		if existing != "" {
+			existing = strings.TrimSuffix(existing, "\n") + "\n\n"
 		}
-		updated = existing + "\n" + block
+		updated = existing + block
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil && filepath.Dir(path) != "." {
 		return err

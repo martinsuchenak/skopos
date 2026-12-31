@@ -227,8 +227,9 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 		}
 		if err := checkServerAlive(ctx, serverURL); err != nil {
 			setupPrint("  cannot reach the server: %v\n", err)
-			if strings.TrimSpace(prompt(in, "Try again? [Y/n]", "y")) == "n" {
-				return fmt.Errorf("aborted")
+			again, ended := promptEnd(in, "Try again? [Y/n]", "y")
+			if ended || strings.EqualFold(again, "n") {
+				return fmt.Errorf("no skopos server at %s: start one with skopos serve, then run skopos setup again", serverURL)
 			}
 			continue
 		}
@@ -237,8 +238,12 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 
 	apiKey := ""
 	for {
-		apiKey = prompt(in, "API key (empty if the server runs without auth)", "")
+		var ended bool
+		apiKey, ended = promptEnd(in, "API key (empty if the server runs without auth)", "")
 		code, err := checkServerAuth(ctx, serverURL, apiKey)
+		if ended && (err != nil || code == http.StatusUnauthorized) {
+			return fmt.Errorf("the server at %s needs an API key", serverURL)
+		}
 		if err != nil {
 			setupPrint("  auth check failed: %v\n", err)
 			continue
@@ -344,6 +349,14 @@ func writeClientConfig(path, serverURL, apiKey string) error {
 }
 
 func prompt(in *bufio.Reader, label, def string) string {
+	answer, _ := promptEnd(in, label, def)
+	return answer
+}
+
+// promptEnd is prompt that also reports that the input has ended (a script's
+// answers ran out, or stdin is closed): a question in a loop must stop then,
+// since its default would answer it for ever.
+func promptEnd(in *bufio.Reader, label, def string) (answer string, ended bool) {
 	if def != "" {
 		setupPrint("%s [%s]: ", label, def)
 	} else {
@@ -352,12 +365,12 @@ func prompt(in *bufio.Reader, label, def string) string {
 	line, err := in.ReadString('\n')
 	line = strings.TrimRight(line, "\r\n")
 	if err != nil && line == "" {
-		return def
+		return def, true
 	}
 	if strings.TrimSpace(line) == "" {
-		return def
+		return def, false
 	}
-	return strings.TrimSpace(line)
+	return strings.TrimSpace(line), false
 }
 
 func printLocalExamples() {

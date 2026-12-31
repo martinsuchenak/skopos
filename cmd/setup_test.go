@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setupCapture(t *testing.T) *strings.Builder {
@@ -189,5 +190,35 @@ func TestSetupServerWritesConfigTemplate(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(dir, "skopos-config.toml"))
 	if string(after) != before {
 		t.Fatal("second run must not rewrite an existing config")
+	}
+}
+
+// Answers that run out end the wizard: "Try again?" used to answer itself with
+// its default for ever.
+func TestSetupRemoteStopsWhenInputEnds(t *testing.T) {
+	setupCapture(t)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	locked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer locked.Close()
+	for name, url := range map[string]string{"no server": closed.URL, "needs a key": locked.URL} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- runSetup(ctx, bufio.NewReader(strings.NewReader("2\n"+url+"\n")), t.TempDir())
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: setup reports success", name)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s: setup still asks after its input ended", name)
+		}
 	}
 }
