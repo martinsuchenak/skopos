@@ -43,7 +43,8 @@ internal/
   ├── workspaces/ handler → service → storage   (workspace registry, auto-register)
   ├── events/     in-process SSE hub + middleware (publishes named events on mutations)
   ├── codeindex/  code index (parse → storage → service → handler; per-workspace SQLite DBs)
-  ├── install/    skopos install — wires MCP config into AI agent configs (+ Claude Code hook suite in assets/hooks/)
+  ├── install/    skopos install — wires MCP config into AI agent configs (+ Claude Code hook suite in assets/hooks/) and, unless --workflow local or project scope, the global client config (a config naming another server is kept)
+  ├── datadir/    where the server keeps its database and indexes when not configured: ./skopos.db if it exists, else ~/.local/share/skopos
   ├── auth/       principals (root, key, run) + root/scoped API key and run-token auth (Bearer); scoping enforced in services; approver and admin permission gates
   ├── apikeys/    scoped API key domain (handler → service → storage; sk_ keys, sha256-hashed; workspace groups)
   ├── audit/      append-only mutation log (actor/via rendering, entity index, scoped reads; plan 01a0bf7c)
@@ -167,4 +168,4 @@ Plan-to-plan dependencies work the same way — adding one blocks the dependent 
 
 ## Database
 
-Schema lives in `internal/db/schema.sql`. On `serve`, `db.RunMigrations(conn.SQL)` runs all CREATE statements. No separate migration files — schema.sql is the source of truth and is re-run with `IF NOT EXISTS`. The DB is file-based SQLite (`skopos.db` by default). Never on a network filesystem (slow commits, WAL corruption risk; serve warns via `db.NetworkFilesystem`): on Nomad the DB lives on the allocation's `ephemeral_disk` and Litestream replicates it to shared storage (`skopos.nomad`, docs/deployment/nomad.md).
+Schema lives in `internal/db/schema.sql`. On `serve`, `db.RunMigrations(conn.SQL)` runs all CREATE statements. No separate migration files — schema.sql is the source of truth and is re-run with `IF NOT EXISTS`. The DB is file-based SQLite (`~/.local/share/skopos/skopos.db` by default, an existing `./skopos.db` first: `datadir.Resolve`). Never on a network filesystem (slow commits, WAL corruption risk; serve warns via `db.NetworkFilesystem`): on Nomad the DB lives on the allocation's `ephemeral_disk` and Litestream replicates it to shared storage (`skopos.nomad`, docs/deployment/nomad.md).

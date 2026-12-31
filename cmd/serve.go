@@ -29,6 +29,7 @@ import (
 	"github.com/martinsuchenak/skopos/internal/cleanup"
 	"github.com/martinsuchenak/skopos/internal/codeindex"
 	"github.com/martinsuchenak/skopos/internal/confrev"
+	"github.com/martinsuchenak/skopos/internal/datadir"
 	"github.com/martinsuchenak/skopos/internal/db"
 	"github.com/martinsuchenak/skopos/internal/events"
 	"github.com/martinsuchenak/skopos/internal/findings"
@@ -82,11 +83,10 @@ func serveCmd() *cli.Command {
 				EnvVars:      []string{"SERVER_PORT"},
 			},
 			&cli.StringFlag{
-				Name:         "database-path",
-				DefaultValue: "skopos.db",
-				Usage:        "SQLite database path",
-				ConfigPath:   []string{"database.path"},
-				EnvVars:      []string{"DATABASE_PATH"},
+				Name:       "database-path",
+				Usage:      "SQLite database path (default: skopos.db in the current directory when there is one, else ~/.local/share/skopos/skopos.db)",
+				ConfigPath: []string{"database.path"},
+				EnvVars:    []string{"DATABASE_PATH"},
 			},
 			&cli.StringFlag{
 				Name:       "api-key",
@@ -107,11 +107,10 @@ func serveCmd() *cli.Command {
 				EnvVars:      []string{"HEALTH_STUCK_THRESHOLD"},
 			},
 			&cli.StringFlag{
-				Name:         "index-dir",
-				DefaultValue: ".skopos/indexes",
-				Usage:        "Directory for per-workspace code index databases",
-				ConfigPath:   []string{"codeindex.dir"},
-				EnvVars:      []string{"SKOPOS_INDEX_DIR"},
+				Name:       "index-dir",
+				Usage:      "Directory for per-workspace code index databases (default: next to the database in ~/.local/share/skopos, or .skopos/indexes when the database is anywhere else)",
+				ConfigPath: []string{"codeindex.dir"},
+				EnvVars:    []string{"SKOPOS_INDEX_DIR"},
 			},
 			&cli.StringFlag{
 				Name:       "embeddings-url",
@@ -275,7 +274,11 @@ func serveCmd() *cli.Command {
 
 			rest.SetLogger(log)
 
-			sqlDB, err := db.Connect(log, cmd.GetString("database-path"))
+			dbPath, indexDir, err := datadir.Resolve(cmd.GetString("database-path"), cmd.GetString("index-dir"))
+			if err != nil {
+				return err
+			}
+			sqlDB, err := db.Connect(log, dbPath)
 			if err != nil {
 				return err
 			}
@@ -285,13 +288,13 @@ func serveCmd() *cli.Command {
 			}
 			// SQLite on NFS/SMB once stalled every request for 15-20s (each
 			// commit a network round trip) and its WAL mode can corrupt there.
-			if fs := db.NetworkFilesystem(cmd.GetString("database-path")); fs != "" {
+			if fs := db.NetworkFilesystem(dbPath); fs != "" {
 				log.Warn("the database looks like it is on a network filesystem: expect slow writes and a risk of corruption; keep it on local disk (see docs/deployment/nomad.md for replicating it with Litestream)",
-					"path", cmd.GetString("database-path"), "filesystem", fs)
+					"path", dbPath, "filesystem", fs)
 			}
-			if fs := db.NetworkFilesystem(filepath.Join(cmd.GetString("index-dir"), "index.db")); fs != "" {
+			if fs := db.NetworkFilesystem(filepath.Join(indexDir, "index.db")); fs != "" {
 				log.Warn("the code index directory looks like it is on a network filesystem; the indexes are rebuildable, keep them on local disk",
-					"path", cmd.GetString("index-dir"), "filesystem", fs)
+					"path", indexDir, "filesystem", fs)
 			}
 
 			// Created before the services: mutations publish through it, and
@@ -369,7 +372,7 @@ func serveCmd() *cli.Command {
 			})
 
 			// Code index: one SQLite DB per workspace under --index-dir.
-			codeIndexStore, err := codeindex.NewStore(cmd.GetString("index-dir"))
+			codeIndexStore, err := codeindex.NewStore(indexDir)
 			if err != nil {
 				return err
 			}
@@ -381,7 +384,7 @@ func serveCmd() *cli.Command {
 				_, _, _ = workspacesService.Create(context.Background(), workspaces.CreateInput{ID: id})
 			})
 			// Server-side indexing: clone/pull the registered git_url and rebuild.
-			refresher, err := codeindex.NewRefresher(codeIndexStore, cmd.GetString("index-dir"), func(id string) (string, error) {
+			refresher, err := codeindex.NewRefresher(codeIndexStore, indexDir, func(id string) (string, error) {
 				ws, err := workspacesService.Get(context.Background(), id)
 				if err != nil {
 					// Surface as 400 with guidance instead of a bare 500.

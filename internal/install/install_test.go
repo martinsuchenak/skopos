@@ -537,3 +537,108 @@ func TestInstallCodexCaptureHook(t *testing.T) {
 		t.Fatalf("config.toml (%d entries):\n%s", n, raw)
 	}
 }
+
+// A plain `skopos install` connects the whole client side: the hooks and the
+// CLI use the server that the MCP entry points at. (They used to resolve to
+// local mode, and the session hook told the agent there was no server.)
+func TestInstallConnectsClientByDefault(t *testing.T) {
+	const local = "http://localhost:8080"
+	installed := func(t *testing.T, o Options) (config, common, actions string) {
+		t.Helper()
+		o.Agent = "claude-code"
+		results, err := Install(o)
+		if err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		home := os.Getenv("HOME")
+		c, _ := os.ReadFile(filepath.Join(home, ".config", "skopos", "skopos-config.toml"))
+		h, _ := os.ReadFile(filepath.Join(home, ".claude", "hooks", "skopos-common.sh"))
+		return string(c), string(h), strings.Join(results[0].Actions, "\n")
+	}
+	fresh := func(t *testing.T, config string) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Chdir(t.TempDir())
+		if config != "" {
+			if err := os.MkdirAll(filepath.Join(home, ".config", "skopos"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".config", "skopos", "skopos-config.toml"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("new machine", func(t *testing.T) {
+		fresh(t, "")
+		config, common, _ := installed(t, Options{})
+		if !strings.Contains(config, `server_url = "`+local+`"`) {
+			t.Errorf("client config: %q", config)
+		}
+		if strings.Contains(common, "export SKOPOS_API_KEY") {
+			t.Error("no key was given: none may be baked in, an empty one would hide the config's")
+		}
+	})
+	t.Run("with a key", func(t *testing.T) {
+		fresh(t, "")
+		config, common, _ := installed(t, Options{URL: "https://s.example.com/mcp", APIKey: "k1"})
+		if !strings.Contains(config, `api_key = "k1"`) || !strings.Contains(common, `export SKOPOS_API_KEY="k1"`) {
+			t.Errorf("config %q, hooks have the key: %v", config, strings.Contains(common, "k1"))
+		}
+	})
+	t.Run("another server is configured", func(t *testing.T) {
+		before := "[client]\nserver_url = 'https://s.example.com' # ours\napi_key = \"k\"\n"
+		fresh(t, before)
+		config, _, actions := installed(t, Options{})
+		if config != before || !strings.Contains(actions, "client config kept") {
+			t.Errorf("config %q\nactions %s", config, actions)
+		}
+		config, _, _ = installed(t, Options{Workflow: "remote"})
+		if !strings.Contains(config, local) || strings.Contains(config, "s.example.com") {
+			t.Errorf("--workflow remote switches: %q", config)
+		}
+	})
+	t.Run("this server is configured, no key given", func(t *testing.T) {
+		before := "[client]\nserver_url = \"" + local + "/\"\napi_key = \"k\"\ncapture = true\n"
+		fresh(t, before)
+		if config, _, _ := installed(t, Options{}); config != before {
+			t.Errorf("the config, with its key, must stay: %q", config)
+		}
+		config, _, _ := installed(t, Options{APIKey: "k2"})
+		if !strings.Contains(config, `"k2"`) || !strings.Contains(config, "capture = true") {
+			t.Errorf("a new key replaces the old one and nothing else: %q", config)
+		}
+	})
+	t.Run("nothing written", func(t *testing.T) {
+		for name, o := range map[string]Options{
+			"local":   {Workflow: "local"},
+			"project": {Scope: "project"},
+			"dry run": {DryRun: true},
+		} {
+			fresh(t, "")
+			if config, _, _ := installed(t, o); config != "" {
+				t.Errorf("%s: wrote a client config: %q", name, config)
+			}
+		}
+	})
+	t.Run("unknown workflow", func(t *testing.T) {
+		fresh(t, "")
+		if _, err := Install(Options{Agent: "claude-code", Workflow: "remot"}); err == nil {
+			t.Error("a misspelt workflow is refused")
+		}
+	})
+}
+
+func TestInstallWarnsWithoutJq(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	results, err := Install(Options{Agent: "claude-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(results[0].Actions, "\n"), "jq isn't on your PATH") {
+		t.Errorf("actions: %v", results[0].Actions)
+	}
+}

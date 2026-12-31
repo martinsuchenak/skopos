@@ -10,6 +10,7 @@ import (
 	logslog "github.com/paularlott/logger/slog"
 
 	"github.com/martinsuchenak/skopos/internal/cleanup"
+	"github.com/martinsuchenak/skopos/internal/datadir"
 	"github.com/martinsuchenak/skopos/internal/db"
 )
 
@@ -23,11 +24,10 @@ func cleanupCmd() *cli.Command {
 		Usage: "Run a one-time cleanup of old data",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
-				Name:         "database-path",
-				DefaultValue: "skopos.db",
-				Usage:        "SQLite database path",
-				ConfigPath:   []string{"database.path"},
-				EnvVars:      []string{"DATABASE_PATH"},
+				Name:       "database-path",
+				Usage:      "SQLite database path (default: skopos.db in the current directory when there is one, else ~/.local/share/skopos/skopos.db)",
+				ConfigPath: []string{"database.path"},
+				EnvVars:    []string{"DATABASE_PATH"},
 			},
 			&cli.IntFlag{
 				Name:         "retention-days",
@@ -58,7 +58,11 @@ func cleanupCmd() *cli.Command {
 				Writer: os.Stdout,
 			})
 
-			sqlDB, err := db.Connect(log, cmd.GetString("database-path"))
+			dbPath, _, err := datadir.Resolve(cmd.GetString("database-path"), "")
+			if err != nil {
+				return err
+			}
+			sqlDB, err := db.Connect(log, dbPath)
 			if err != nil {
 				return err
 			}

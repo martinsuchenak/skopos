@@ -123,7 +123,9 @@ host = "127.0.0.1"
 port = 8080
 
 [database]
-path = "skopos.db"
+# Default: ~/.local/share/skopos/skopos.db, the same from whichever directory
+# the server is started in (an existing ./skopos.db is used first).
+# path = "/var/lib/skopos/skopos.db"
 
 [auth]
 # API key; when set, required by every endpoint (REST, MCP, SSE). Empty disables
@@ -144,8 +146,9 @@ items_days = 400
 run_logs_days = 120
 
 [codeindex]
-# Directory for per-workspace code index databases.
-dir = ".skopos/indexes"
+# Directory for per-workspace code index databases. Default: next to the
+# database in ~/.local/share/skopos.
+# dir = "/var/lib/skopos/indexes"
 
 [log]
 level = "info"
@@ -159,9 +162,11 @@ format = "text"
 	if err := os.Chmod(cfgPath, 0o600); err != nil {
 		return fmt.Errorf("setting config file permissions: %w", err)
 	}
-	setupPrint("Wrote %s (0600) — edit auth.api_key, then start the server:\n", cfgPath)
+	setupPrint("Wrote %s (0600). Start the server from this directory:\n", cfgPath)
 	setupPrint("  skopos serve\n")
-	setupPrint("\nAgents connect via MCP: skopos install --url http://127.0.0.1:8080/mcp\n")
+	setupPrint("\nThen connect your agent (claude-code, codex, gemini-cli, github-copilot, kiro, opencode, zcode):\n")
+	setupPrint("  skopos install --agent claude-code\n")
+	setupPrint("(set auth.api_key only to reach the server from other machines; then add --api-key <key> here)\n")
 	setupPrint("Dashboard: http://127.0.0.1:8080\n")
 	return nil
 }
@@ -283,11 +288,11 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 
 	setupPrint("\n")
 	printRemoteExamples(serverURL)
-	setupPrint("\nAgents: 'skopos install --url %s/mcp", serverURL)
+	setupPrint("\nAgents: 'skopos install --agent claude-code --url %s/mcp", serverURL)
 	if apiKey != "" {
 		setupPrint(" --api-key <key>")
 	}
-	setupPrint("' wires MCP clients to this server.\n")
+	setupPrint("' connects Claude Code to this server (--agent takes the others too).\n")
 	return nil
 }
 

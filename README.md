@@ -8,7 +8,7 @@ A coordination dashboard for AI coding agents — shared memory (blackboard), pl
 |---------|--------|
 | CLI | ✅ `serve`, `setup`, `report`, `blackboard`, `plan`, `inbox`, `workspace`, `mode`, `index`, `search`, `symbol`, `who-calls`, `call-tree`, `impact`, `outline`, `dead-code`, `cycles`, `branch-diff`, `install`, `key`, `group`, `whoami`, `worker`, `cleanup`, `completion` |
 | REST API | ✅ Sessions, blackboard, plans, inbox, workspaces |
-| MCP | ✅ 38 tools at `/mcp` (same port as HTTP), incl. code-index queries |
+| MCP | ✅ 45 tools at `/mcp` (same port as HTTP), incl. code-index queries |
 | Agent pipeline | ✅ Inbox item → plan → **you approve** → implement → (agent review/QA) → **you approve the head**; approvals bind to the exact plan revision / commit; full audit trail |
 | Workers | ✅ `skopos worker`: runs stages with Claude Code, opencode, or any CLI inside your wrapper; locked-down agent runs, per-stage models, quota-aware account pools; `worker runner add` wizard |
 | Slack relay | ✅ Gate notifications and approvals from Slack DMs (Socket Mode) |
@@ -24,10 +24,31 @@ A coordination dashboard for AI coding agents — shared memory (blackboard), pl
 
 ## Quick start
 
+On Linux or macOS, with one agent on the same machine:
+
 ```bash
+# 1. Install (it says so if ~/.local/bin isn't on your PATH yet)
 curl -fsSL https://github.com/martinsuchenak/skopos/releases/latest/download/install.sh | sh
-skopos serve              # start on :8080 (HTTP + MCP + dashboard)
+
+# 2. Start the server: dashboard, REST and MCP on http://localhost:8080
+skopos serve
+
+# 3. In another terminal, connect your agent
+skopos install --agent claude-code
+
+# 4. In your repository (one with a git remote), give the agent its code index
+skopos index push
 ```
+
+Start a new agent session in that repository: it appears on the dashboard,
+and what the agent records on the blackboard is there for the next session.
+The Claude Code hooks need `jq`; `skopos install` warns when it's missing.
+Other agents: `codex`, `gemini-cli`, `github-copilot`, `kiro`, `opencode`,
+`zcode`.
+
+The data is in `~/.local/share/skopos`, whichever directory the server is
+started in. No key is needed on one machine; to reach the server from others,
+see the [remote guide](docs/guides/remote.md).
 
 The script puts the release binary for your machine in `~/.local/bin`,
 checked against the release's checksums (and its signature, when `cosign` is
@@ -42,17 +63,16 @@ curl -fsSL https://github.com/martinsuchenak/skopos/releases/latest/download/ins
   --worker --server-url https://skopos.example.com --workspace github.com/you/repo
 ```
 
-Open `http://localhost:8080`.
-
-## Connect an agent
+## Connect an agent to a server elsewhere
 
 ```bash
-skopos setup                               # interactive: local or remote code index
-skopos install --agent claude-code          # local
-skopos install --agent all --api-key "$SKOPOS_API_KEY"  # remote + auth
+skopos install --agent claude-code --url https://skopos.example.com/mcp --api-key "$SKOPOS_API_KEY"
 # Tip: prefer minting a scoped key per machine (skopos key create) over
 # sharing the root key — see docs/concepts/api-keys.md.
 ```
+
+No server at all, only the code index from the command line: `skopos setup`,
+choice 1 ([local-only guide](docs/guides/local.md)).
 
 See [Agent integration](docs/getting-started.md#connecting-an-agent) and [Integration guides](docs/integrations/).
 

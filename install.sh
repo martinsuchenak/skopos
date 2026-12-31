@@ -138,6 +138,8 @@ chmod 755 "$TMP/skopos"
 # --- install ---
 mkdir -p "$INSTALL_DIR" || fail "can't create $INSTALL_DIR"
 DEST="$INSTALL_DIR/skopos"
+FIRST=1
+[ ! -e "$DEST" ] || FIRST=0
 # A rename within the directory: a running worker keeps its old file, and the
 # new one appears whole.
 cp "$TMP/skopos" "$INSTALL_DIR/.skopos-install.$$" || fail "can't write to $INSTALL_DIR"
@@ -203,6 +205,13 @@ if [ "$WORKER" = 1 ]; then
 		say "  $DEST worker check --config $CONFIG && $DEST worker install --config $CONFIG"
 	fi
 	exit 0
+fi
+
+if [ "$FIRST" = 1 ]; then
+	say ""
+	say "Next:"
+	say "  skopos serve                          # the server and dashboard, http://localhost:8080"
+	say "  skopos install --agent claude-code    # in another terminal: connect your agent"
 fi
 
 # A worker service installed from another binary (Homebrew, an older place)

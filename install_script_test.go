@@ -86,9 +86,12 @@ func TestInstallScript(t *testing.T) {
 	if !strings.Contains(out, "isn't on your PATH") {
 		t.Errorf("a directory not on PATH gets a hint:\n%s", out)
 	}
+	if !strings.Contains(out, "skopos serve") {
+		t.Errorf("a first install says what to run next:\n%s", out)
+	}
 
 	// Run again: the upgrade.
-	if out, err := run("--version=v9.2.0"); err != nil || !strings.Contains(version(), "9.2.0") {
+	if out, err := run("--version=v9.2.0"); err != nil || !strings.Contains(version(), "9.2.0") || strings.Contains(out, "Next:") {
 		t.Fatalf("upgrade: %v\n%s", err, out)
 	}
 
