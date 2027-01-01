@@ -219,3 +219,22 @@ func TestMergeHookSettingsRegistersAllMatchers(t *testing.T) {
 		t.Fatal("idempotent re-run must not change settings")
 	}
 }
+
+// Minimal Linux installs have no uuidgen: the session still gets an id, and
+// the briefing doesn't claim that reporting is off.
+func TestHookSessionIDWithoutUuidgen(t *testing.T) {
+	env := newHookEnv(t)
+	t.Setenv("SKOPOS_TEST_MODE", "remote http://127.0.0.1:9999")
+	// What a missing uuidgen looks like to the pipe: no output, a failure.
+	if err := os.WriteFile(filepath.Join(env.binDir, "uuidgen"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := env.runHook(t, "skopos-session.sh", `{}`)
+	if !strings.Contains(out, "This session's id is ") || strings.Contains(out, "index-only profile") {
+		t.Fatalf("briefing without uuidgen:\n%s", out)
+	}
+	id, err := os.ReadFile(filepath.Join(env.project, ".skopos-session"))
+	if err != nil || len(strings.TrimSpace(string(id))) < 10 {
+		t.Fatalf("session file: %q, %v", id, err)
+	}
+}

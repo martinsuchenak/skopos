@@ -19,7 +19,7 @@ curl -fsSL https://github.com/martinsuchenak/skopos/releases/latest/download/ins
 - **Upgrade:** run it again. A worker running this binary upgrades itself to
   the server's release, since the binary sits in a directory the worker can
   write to ([Self-upgrade](deployment/worker.md#self-healing)).
-- **After it:** it says if `~/.local/bin` isn't on your PATH, if another
+- **After it:** the first install says what to run next. It also says if `~/.local/bin` isn't on your PATH, if another
   `skopos` (say, the Homebrew cask) comes first, and if a worker service runs
   another binary (re-run `skopos worker install` to point it at this one).
 - **A worker too:** add `--worker --server-url … --workspace …` and it goes
@@ -52,16 +52,18 @@ task build-local    # builds frontend + Go binary → bin/skopos
 ## Docker
 
 ```bash
-docker build -t skopos .
-docker run -p 8080:8080 -v skopos-data:/app/data skopos serve
+docker run -d --name skopos -p 8080:8080 -v skopos-data:/app \
+  -e SKOPOS_API_KEY=change-me ghcr.io/martinsuchenak/skopos
 ```
+
+The key is required: in a container the server listens on every interface.
 
 See [Deployment → Docker](deployment/docker.md) for details.
 
 ## First run
 
 ```bash
-./bin/skopos serve
+skopos serve        # built from source: ./bin/skopos serve
 ```
 
 Open `http://localhost:8080`. The dashboard has four views:
@@ -74,7 +76,12 @@ Open `http://localhost:8080`. The dashboard has four views:
 A workspace filter in the sidebar scopes the views to one project; workspaces
 are registered automatically as agents and CLI commands report in.
 
-All data is stored in `skopos.db` (SQLite, WAL mode). No external database needed.
+All data is in `~/.local/share/skopos` (`$XDG_DATA_HOME/skopos` when that is
+set): `skopos.db` (SQLite, WAL mode) and the code indexes. It is the same from
+whichever directory you start the server in. A `skopos.db` in the current
+directory, from before 0.59, is still used first; to move it, stop the server
+and move `skopos.db*` there, with `.skopos/indexes` as `indexes`. No external
+database needed.
 
 ## Configuration
 
@@ -105,7 +112,16 @@ skopos install --agent claude-code
 skopos install --agent all --url https://skopos.example.com/mcp --api-key "$SKOPOS_API_KEY"
 ```
 
-This merges the MCP server entry (with auth header) into the agent's config file. For per-agent manual steps and behavioral snippets, see [Integration guides](integrations/).
+This merges the MCP server entry (with auth header) into the agent's config
+file, and points the agent's hooks and the `skopos` command line at the same
+server (`~/.config/skopos/skopos-config.toml`). A client config that already
+names another server is kept, unless you add `--workflow remote`. For a machine
+with no server, where only the local code index is used, add `--workflow local`.
+The Claude Code and ZCode hooks need `jq`.
+
+Then, in a repository with a git remote, `skopos index push` gives agents the
+code index. Start a new agent session: it appears under Sessions.
+ For per-agent manual steps and behavioral snippets, see [Integration guides](integrations/).
 
 ## Next: the agent pipeline
 

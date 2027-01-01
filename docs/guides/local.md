@@ -86,12 +86,15 @@ skopos impact Handler --json | jq '.affected[].path'
 ## Notes
 
 - Semantic search needs a skopos server (the embeddings worker runs there);
-  the local workflow is keyword-only. Point a server at the same
-  `.skopos/indexes/` directory (see [remote.md](remote.md)) to get vectors.
+  the local workflow is keyword-only. Point a server at the same directory
+  (`skopos serve --index-dir .skopos/indexes`, see [remote.md](remote.md)) to
+  get vectors.
 
-- Agent hooks installed by `skopos install` detect local mode automatically
-  (`skopos mode` reads the client config) and route agents to the CLI via
-  Bash rather than naming MCP tools that don't exist without a server.
+- To give an agent this workflow, install it with
+  `skopos install --agent claude-code --workflow local`: its hooks then route it to
+  the CLI via Bash rather than to a server that isn't there. Without
+  `--workflow local`, `skopos install` connects the agent to a server
+  (`skopos mode` prints which of the two applies).
 
 - No server, no API key, nothing listens on any port.
 - Agents can still use the index indirectly through you; for agents to query

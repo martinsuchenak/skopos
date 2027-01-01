@@ -86,8 +86,13 @@ the default branch **with a fallback note** in the output.
 Wire MCP clients (Claude Code, Codex, Gemini, …) to the server:
 
 ```sh
-skopos install --url https://skopos.internal/mcp --api-key mysecret
+skopos install --agent claude-code --url https://skopos.internal/mcp --api-key mysecret
 ```
+
+This also points the `skopos` command line and the agent's hooks at the server
+(`~/.config/skopos/skopos-config.toml`), so step 2 isn't needed on a machine
+where you do this. A client config that names another server is kept, unless you
+add `--workflow remote`.
 
 Agents get the `code_*` tools: `code_search`, `code_symbol`, `code_outline`,
 `code_callers`, `code_callees`, `code_impact`, `code_call_tree`, `code_dead`,

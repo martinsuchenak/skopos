@@ -123,7 +123,9 @@ host = "127.0.0.1"
 port = 8080
 
 [database]
-path = "skopos.db"
+# Default: ~/.local/share/skopos/skopos.db, the same from whichever directory
+# the server is started in (an existing ./skopos.db is used first).
+# path = "/var/lib/skopos/skopos.db"
 
 [auth]
 # API key; when set, required by every endpoint (REST, MCP, SSE). Empty disables
@@ -144,8 +146,9 @@ items_days = 400
 run_logs_days = 120
 
 [codeindex]
-# Directory for per-workspace code index databases.
-dir = ".skopos/indexes"
+# Directory for per-workspace code index databases. Default: next to the
+# database in ~/.local/share/skopos.
+# dir = "/var/lib/skopos/indexes"
 
 [log]
 level = "info"
@@ -159,9 +162,11 @@ format = "text"
 	if err := os.Chmod(cfgPath, 0o600); err != nil {
 		return fmt.Errorf("setting config file permissions: %w", err)
 	}
-	setupPrint("Wrote %s (0600) — edit auth.api_key, then start the server:\n", cfgPath)
+	setupPrint("Wrote %s (0600). Start the server from this directory:\n", cfgPath)
 	setupPrint("  skopos serve\n")
-	setupPrint("\nAgents connect via MCP: skopos install --url http://127.0.0.1:8080/mcp\n")
+	setupPrint("\nThen connect your agent (claude-code, codex, gemini-cli, github-copilot, kiro, opencode, zcode):\n")
+	setupPrint("  skopos install --agent claude-code\n")
+	setupPrint("(set auth.api_key only to reach the server from other machines; then add --api-key <key> here)\n")
 	setupPrint("Dashboard: http://127.0.0.1:8080\n")
 	return nil
 }
@@ -222,8 +227,9 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 		}
 		if err := checkServerAlive(ctx, serverURL); err != nil {
 			setupPrint("  cannot reach the server: %v\n", err)
-			if strings.TrimSpace(prompt(in, "Try again? [Y/n]", "y")) == "n" {
-				return fmt.Errorf("aborted")
+			again, ended := promptEnd(in, "Try again? [Y/n]", "y")
+			if ended || strings.EqualFold(again, "n") {
+				return fmt.Errorf("no skopos server at %s: start one with skopos serve, then run skopos setup again", serverURL)
 			}
 			continue
 		}
@@ -232,8 +238,12 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 
 	apiKey := ""
 	for {
-		apiKey = prompt(in, "API key (empty if the server runs without auth)", "")
+		var ended bool
+		apiKey, ended = promptEnd(in, "API key (empty if the server runs without auth)", "")
 		code, err := checkServerAuth(ctx, serverURL, apiKey)
+		if ended && (err != nil || code == http.StatusUnauthorized) {
+			return fmt.Errorf("the server at %s needs an API key", serverURL)
+		}
 		if err != nil {
 			setupPrint("  auth check failed: %v\n", err)
 			continue
@@ -283,11 +293,11 @@ func setupRemote(ctx context.Context, in *bufio.Reader, configDir string) error 
 
 	setupPrint("\n")
 	printRemoteExamples(serverURL)
-	setupPrint("\nAgents: 'skopos install --url %s/mcp", serverURL)
+	setupPrint("\nAgents: 'skopos install --agent claude-code --url %s/mcp", serverURL)
 	if apiKey != "" {
 		setupPrint(" --api-key <key>")
 	}
-	setupPrint("' wires MCP clients to this server.\n")
+	setupPrint("' connects Claude Code to this server (--agent takes the others too).\n")
 	return nil
 }
 
@@ -339,6 +349,14 @@ func writeClientConfig(path, serverURL, apiKey string) error {
 }
 
 func prompt(in *bufio.Reader, label, def string) string {
+	answer, _ := promptEnd(in, label, def)
+	return answer
+}
+
+// promptEnd is prompt that also reports that the input has ended (a script's
+// answers ran out, or stdin is closed): a question in a loop must stop then,
+// since its default would answer it for ever.
+func promptEnd(in *bufio.Reader, label, def string) (answer string, ended bool) {
 	if def != "" {
 		setupPrint("%s [%s]: ", label, def)
 	} else {
@@ -347,12 +365,12 @@ func prompt(in *bufio.Reader, label, def string) string {
 	line, err := in.ReadString('\n')
 	line = strings.TrimRight(line, "\r\n")
 	if err != nil && line == "" {
-		return def
+		return def, true
 	}
 	if strings.TrimSpace(line) == "" {
-		return def
+		return def, false
 	}
-	return strings.TrimSpace(line)
+	return strings.TrimSpace(line), false
 }
 
 func printLocalExamples() {

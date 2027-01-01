@@ -54,7 +54,12 @@ RUN chown -R skopos:skopos /app
 
 USER skopos
 
-# The database (skopos.db) is written to /app; mount a volume there.
+# Loopback inside a container is unreachable from outside it, published port or
+# not. Listening on every interface needs SKOPOS_API_KEY (serve says so).
+ENV SERVER_HOST=0.0.0.0
+
+# The database and code indexes are written under /app (the user's home):
+# mount a volume there.
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

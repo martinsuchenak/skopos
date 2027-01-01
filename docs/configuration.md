@@ -24,7 +24,7 @@ Optional — if absent, skopos runs on defaults. The file is gitignored (may con
 | `--log-output-header` | `LOG_OUTPUT_HEADER` | `log.output.header` | — | Header(s) for the intake, `Name: value` (several separated by `;`) |
 | `--server-host` | `SERVER_HOST` | `server.host` | `127.0.0.1` | HTTP listen host (set `0.0.0.0` to listen on all interfaces) |
 | `--server-port` | `SERVER_PORT` | `server.port` | `8080` | HTTP listen port (REST, MCP at `/mcp`, dashboard, SSE) |
-| `--database-path` | `DATABASE_PATH` | `database.path` | `skopos.db` | SQLite database file path. Keep it on local disk, not NFS or SMB (skopos warns at startup); on a cluster, replicate it with Litestream ([Nomad guide](deployment/nomad.md)) |
+| `--database-path` | `DATABASE_PATH` | `database.path` | `~/.local/share/skopos/skopos.db` | SQLite database file path. The default is `$XDG_DATA_HOME/skopos/skopos.db` when that is set; a `skopos.db` in the current directory, the default before 0.59, is used first. Keep it on local disk, not NFS or SMB (skopos warns at startup); on a cluster, replicate it with Litestream ([Nomad guide](deployment/nomad.md)) |
 | `--api-key` | `SKOPOS_API_KEY` | `auth.api_key` | (empty = auth disabled, loopback only) | API key; when set, required by every endpoint (REST, MCP, SSE) |
 | `--insecure-no-api-key` | `SKOPOS_INSECURE_NO_API_KEY` | — | `false` | Allow running without an API key on a non-loopback bind (authentication stays disabled — know what you are exposing) |
 | `--health-stuck-threshold` | `HEALTH_STUCK_THRESHOLD` | `health.stuck_threshold_minutes` | `15` | Minutes before an active agent is marked stuck (0 disables) |
@@ -38,7 +38,7 @@ Optional — if absent, skopos runs on defaults. The file is gitignored (may con
 | `--integrations-previous-key` | `SKOPOS_INTEGRATIONS_PREVIOUS_KEY` | `integrations.previous_secret_key` | — | The secret key the server had before. Set it while changing the key, run `skopos secret-key rotate`, then remove it |
 | `--webhooks-allow-private` | `SKOPOS_WEBHOOKS_ALLOW_PRIVATE` | `integrations.allow_private` | — | CIDRs or addresses webhooks may reach although private, loopback or link-local (e.g. `10.20.0.0/16`) |
 | `--webhooks-allow-http` | `SKOPOS_WEBHOOKS_ALLOW_HTTP` | `integrations.allow_http` | — | Hosts webhooks may reach over plain http (otherwise https only). Deliveries connect directly; proxy settings aren't used |
-| `--index-dir` | `SKOPOS_INDEX_DIR` | `codeindex.dir` | `.skopos/indexes` | Directory for per-workspace code index databases |
+| `--index-dir` | `SKOPOS_INDEX_DIR` | `codeindex.dir` | `~/.local/share/skopos/indexes` | Directory for per-workspace code index databases. `.skopos/indexes` in the current directory when the database is not in the default folder, and for the CLI without a server |
 | `--refresh-interval` | `SKOPOS_REFRESH_INTERVAL` | `codeindex.refresh_interval` | `0` (off) | Poll registered `git_url` workspaces for server-side refresh (e.g. `30m`, `1h`); CI can also POST the refresh endpoint on merge |
 | `--embeddings-url` | `SKOPOS_EMBEDDINGS_URL` | `codeindex.embeddings.url` | (empty = disabled) | OpenAI-compatible `/v1/embeddings` endpoint for semantic code search (local Ollama works) |
 | `--embeddings-model` | `SKOPOS_EMBEDDINGS_MODEL` | `codeindex.embeddings.model` | (empty) | Embedding model name (required with `--embeddings-url`) |
@@ -54,8 +54,8 @@ Optional — if absent, skopos runs on defaults. The file is gitignored (may con
 ### Client (written by `skopos setup`)
 
 The `[client]` section configures CLI commands (`index push`, queries) to
-talk to a remote server without passing flags. `skopos setup` writes it
-automatically; flags and `SKOPOS_SERVER_URL`/`SKOPOS_API_KEY` override it.
+talk to a remote server without passing flags. `skopos setup` and
+`skopos install` write it; flags and `SKOPOS_SERVER_URL`/`SKOPOS_API_KEY` override it.
 
 | Config path | Env var | Default | Description |
 |-------------|---------|---------|-------------|

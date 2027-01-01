@@ -43,7 +43,7 @@ func installCmd() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:    "workflow",
-				Usage:   "Client workflow for this agent: remote (default connection in ~/.config/skopos + this agent's key baked into its hooks) or local (per-repo indexing, nothing written)",
+				Usage:   "Client workflow: remote (the hooks and the skopos CLI use this server: its address in ~/.config/skopos, this agent's key in its hooks) or local (per-repo indexing without a server, no client config written). Default: remote for a global install, keeping a client config that already names another server",
 				EnvVars: []string{"SKOPOS_INSTALL_WORKFLOW"},
 			},
 			&cli.StringFlag{

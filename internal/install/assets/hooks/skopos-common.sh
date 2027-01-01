@@ -88,7 +88,11 @@ skopos_hook_session_id() {
 # NEW session, fragmenting the timeline into 1-2 event slivers.
 skopos_hook_begin_session() {
   local SID
-  SID=$(uuidgen 2>/dev/null | tr "A-Z" "a-z") || SID="sess-$(date +%s)-$$"
+  # Without uuidgen (minimal Linux installs) the pipe still succeeds, with
+  # nothing in it: test the value, not the exit status.
+  SID=$(uuidgen 2>/dev/null | tr "A-Z" "a-z")
+  [ -n "$SID" ] || SID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null)
+  [ -n "$SID" ] || SID="sess-$(date +%s)-$$"
   echo "$SID" > "$(skopos_hook_session_file)"
   skopos report     --session-id "$SID"     --agent-id "$(skopos_hook_agent_id)"     --agent-type "$(skopos_hook_agent_type)"     --workspace "$(skopos workspace 2>/dev/null)"     --status running     --message "session started (auto)"     --metadata "{\"source\":\"hook\"}"     >/dev/null 2>&1 &
   echo "$SID"

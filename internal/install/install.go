@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/martinsuchenak/skopos/internal/srvurl"
@@ -108,8 +110,12 @@ type Options struct {
 	// Workflow configures the client side per install: "remote" writes the
 	// shared global client config (connection info) and bakes this agent's
 	// API key into its hook scripts so CLI calls authenticate as the agent;
-	// "local" touches nothing (per-repo local indexing). Empty = legacy
-	// behavior (MCP config only).
+	// "local" is per-repo local indexing: a client config that points at this
+	// server, from an earlier install, stops doing so. Empty = remote for a
+	// global install, except that a client config which already names another
+	// server, or this one when no key is given, is kept. A project-scope
+	// install without it writes no client config: that file is outside the
+	// project.
 	Workflow string
 	DryRun   bool
 	// agentURL is the MCP URL written into agent configs: URL itself, or
@@ -132,6 +138,11 @@ func Install(o Options) ([]Result, error) {
 	targets, err := resolveAgents(o.Agent)
 	if err != nil {
 		return nil, err
+	}
+	switch o.Workflow {
+	case "", "remote", "local":
+	default: // before anything is written
+		return nil, fmt.Errorf("unknown --workflow %q (remote or local)", o.Workflow)
 	}
 	if o.URL == "" {
 		o.URL = DefaultURL
@@ -162,10 +173,11 @@ func Install(o Options) ([]Result, error) {
 }
 
 // applyWorkflow configures the client side for one agent install.
-// Remote: the shared global client config gains server_url (and an api_key
-// only when absent, so one agent's install never overwrites another's
-// terminal default), and this agent's hook scripts get the agent's key
-// baked in — hook-driven CLI calls then authenticate as the agent.
+// Remote: the shared global client config gets server_url and api_key, and
+// this agent's hook scripts get the agent's key baked in — hook-driven CLI
+// calls then authenticate as the agent. Without it the hooks resolve to
+// local mode and tell the agent that there is no server, although its MCP
+// entry points at one.
 func applyWorkflow(agent string, o Options, actions *[]string) error {
 	if o.Profile == "index" {
 		// Index profile: hooks stay (grep->index nudges are exploration),
@@ -176,23 +188,46 @@ func applyWorkflow(agent string, o Options, actions *[]string) error {
 			}
 		}
 	}
-	if o.Workflow != "remote" || o.DryRun {
-		if o.Workflow == "remote" && o.DryRun {
-			*actions = append(*actions, "would write global client config and per-agent hook credentials")
+	server := baseURL(o.URL)
+	global := filepath.Join(GlobalConfigDir(), "skopos-config.toml")
+	switch o.Workflow {
+	case "local":
+		if o.Scope == "project" {
+			return nil
 		}
+		return disconnectClient(global, server, o.DryRun, actions)
+	case "":
+		if o.Scope == "project" {
+			*actions = append(*actions, "client config left alone (project scope): for the hooks and the skopos CLI to use the server, run skopos setup --global, or add --workflow remote")
+			return nil
+		}
+		switch current := clientServerURL(global); {
+		case current != "" && current != server:
+			*actions = append(*actions, fmt.Sprintf("client config kept: %s points at %s (--workflow remote switches it to %s)", global, current, server))
+			return nil
+		case current != "" && o.APIKey == "":
+			// Whatever key it has stays: the hooks read it from there.
+			*actions = append(*actions, fmt.Sprintf("client config already points at %s (%s)", current, global))
+			return nil
+		}
+	}
+	if o.DryRun {
+		*actions = append(*actions, "would write global client config and per-agent hook credentials")
 		return nil
 	}
-	if o.URL == "" {
+	if server == "" {
 		return fmt.Errorf("--workflow remote needs --url")
 	}
-	global := filepath.Join(GlobalConfigDir(), "skopos-config.toml")
 	// Always write the key: last install wins for the terminal default.
 	// A "preserve if set" rule silently keeps a revoked key around after
 	// re-install with a rotated credential.
-	if err := WriteClientConfig(global, baseURL(o.URL), o.APIKey); err != nil {
+	if err := WriteClientConfig(global, server, o.APIKey); err != nil {
 		return fmt.Errorf("writing global client config: %w", err)
 	}
-	*actions = append(*actions, "global client config -> "+global+" (every checkout resolves remote)")
+	*actions = append(*actions, "global client config -> "+global+" (every checkout uses "+server+"; on a machine without a server, install with --workflow local)")
+	if o.Workflow == "" && o.APIKey == "" {
+		return nil // no key to bake in: the hooks read the client config
+	}
 
 	// Bake the agent's credentials into its hook dir so heartbeats and
 	// CLI calls carry this agent's identity (per-agent key model).
@@ -200,7 +235,7 @@ func applyWorkflow(agent string, o Options, actions *[]string) error {
 	if common == "" {
 		return nil // agent without a hook suite: MCP-side only
 	}
-	env := fmt.Sprintf("\n# Installed credentials for this agent (skopos install --workflow remote).\n# Env wins: an exported SKOPOS_API_KEY overrides this default.\nexport SKOPOS_SERVER_URL=%q\nexport SKOPOS_API_KEY=%q\n", baseURL(o.URL), o.APIKey)
+	env := fmt.Sprintf("\n# Installed credentials for this agent (skopos install --workflow remote).\n# Env wins: an exported SKOPOS_API_KEY overrides this default.\nexport SKOPOS_SERVER_URL=%q\nexport SKOPOS_API_KEY=%q\n", server, o.APIKey)
 	if err := appendHookEnv(common, env); err != nil {
 		return fmt.Errorf("baking hook credentials: %w", err)
 	}
@@ -818,6 +853,15 @@ func hooksWanted(o Options) bool {
 	return o.Hooks == nil || *o.Hooks
 }
 
+// warnWithoutJq says so when the hooks just installed can't work: they read
+// their input with jq and stay silent without it, so as never to break the
+// agent.
+func warnWithoutJq(actions *[]string) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		*actions = append(*actions, "WARNING: jq isn't on your PATH, and the hooks do nothing without it: install it (brew install jq, apt install jq, …)")
+	}
+}
+
 // hookEvent wires one (event, matcher, script) triple into settings' hooks.
 type hookEvent struct {
 	event   string
@@ -859,6 +903,7 @@ func installClaudeHooks(o Options, actions *[]string) error {
 		}
 	}
 	*actions = append(*actions, fmt.Sprintf("hook scripts written to %s (skopos-*.sh)", hooksDir))
+	warnWithoutJq(actions)
 
 	events := []hookEvent{
 		{event: "SessionStart", script: "skopos-session.sh"},
@@ -905,6 +950,7 @@ func installZCodeHooks(o Options, actions *[]string) error {
 		}
 	}
 	*actions = append(*actions, fmt.Sprintf("hook scripts written to %s (skopos-*.sh)", hooksDir))
+	warnWithoutJq(actions)
 
 	events := map[string][]hookEvent{
 		"SessionStart":     {{event: "SessionStart", script: "skopos-session.sh"}},
@@ -1103,10 +1149,67 @@ func mergeHookSettings(path, hooksDir string, events []hookEvent, o Options, act
 	return nil
 }
 
+// clientServerURL reads server_url from the [client] section of the config
+// at path, "" when there is none.
+func clientServerURL(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	in := false
+	for _, l := range strings.Split(string(raw), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[") {
+			in = strings.HasPrefix(t, "[client]")
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !in || !ok || strings.TrimSpace(k) != "server_url" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if strings.HasPrefix(v, "'") { // a literal string: no escapes
+			v, _, _ = strings.Cut(v[1:], "'")
+		} else if q, err := strconv.QuotedPrefix(v); err == nil {
+			v, _ = strconv.Unquote(q)
+		}
+		return strings.TrimSuffix(v, "/")
+	}
+	return ""
+}
+
+// disconnectClient takes server's address and key out of the client config
+// at path, so the hooks and the CLI are back in local mode. A config that
+// names another server is somebody's choice: it stays, and that is said.
+func disconnectClient(path, server string, dryRun bool, actions *[]string) error {
+	current := clientServerURL(path)
+	if current == "" {
+		return nil
+	}
+	if current != server {
+		*actions = append(*actions, fmt.Sprintf("client config kept: %s points at %s, so this machine is still in remote mode (remove server_url there for local mode)", path, current))
+		return nil
+	}
+	if dryRun {
+		*actions = append(*actions, "would take "+server+" out of "+path+" (local mode)")
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	updated, _ := replaceClientSection(string(raw), "[client]\n")
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
+		return fmt.Errorf("writing global client config: %w", err)
+	}
+	*actions = append(*actions, "took "+server+" out of "+path+" (local mode)")
+	return nil
+}
+
 // WriteClientConfig creates or updates the [client] section at path,
-// preserving the rest of the file. Owner-only permissions on every write:
-// the file may embed an API key. Shared by `skopos setup` and
-// `skopos install --workflow remote`.
+// preserving the rest of the file, that section's other keys included.
+// Owner-only permissions on every write: the file may embed an API key.
+// Shared by `skopos setup` and `skopos install`.
 func WriteClientConfig(path, serverURL, apiKey string) error {
 	block := fmt.Sprintf("[client]\nserver_url = %q\napi_key = %q\n", serverURL, apiKey)
 	existing := ""
@@ -1115,10 +1218,10 @@ func WriteClientConfig(path, serverURL, apiKey string) error {
 	}
 	updated, existed := replaceClientSection(existing, block)
 	if !existed {
-		if existing != "" && !strings.HasSuffix(existing, "\n") {
-			existing += "\n"
+		if existing != "" {
+			existing = strings.TrimSuffix(existing, "\n") + "\n\n"
 		}
-		updated = existing + "\n" + block
+		updated = existing + block
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil && filepath.Dir(path) != "." {
 		return err
@@ -1150,6 +1253,17 @@ func replaceClientSection(content, block string) (string, bool) {
 			break
 		}
 		end++
+	}
+	// The section's other keys (capture, say) and its subsections stay.
+	var kept []string
+	for _, l := range lines[start+1 : end] {
+		k, _, _ := strings.Cut(l, "=")
+		if k = strings.TrimSpace(k); k != "server_url" && k != "api_key" {
+			kept = append(kept, l)
+		}
+	}
+	if rest := strings.Trim(strings.Join(kept, "\n"), "\n"); rest != "" {
+		block += rest + "\n"
 	}
 	before := strings.Join(lines[:start], "\n")
 	after := strings.Join(lines[end:], "\n")

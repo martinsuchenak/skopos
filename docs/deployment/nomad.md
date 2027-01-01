@@ -54,7 +54,8 @@ Adjust before running:
 - **The disk size.** `ephemeral_disk.size` covers the database plus the code
   indexes.
 - **The image and secrets.** Set `image`, and put `SKOPOS_API_KEY` in the
-  `skopos` task's `env` (or a template from Vault).
+  `skopos` task's `env` (or a template from Vault). The image listens on every
+  interface, and the server doesn't start that way without a key.
 
 Keep `count = 1`: SQLite has one writer.
 

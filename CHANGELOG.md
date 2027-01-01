@@ -4,6 +4,43 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+**Upgrade:** a server that finds a `skopos.db` in the directory it is started
+in keeps using it, as before. The Docker image now listens on every interface,
+so a container without `SKOPOS_API_KEY` no longer starts, and its
+`SERVER_HOST` wins over `server.host` in a mounted config file. On a machine
+with no server, re-run `skopos install` with `--workflow local`; that also
+undoes an install without it.
+
+### Changed
+
+- **`skopos install` connects the agent completely.** A global install also
+  points the hooks and the `skopos` command line at the server, which took
+  `--workflow remote` before: without it, the session briefing told the agent
+  that there was no server. A client config that names another server is kept.
+- **The server's data has a fixed place.** Without a configured path, the
+  database and code indexes are in `~/.local/share/skopos`
+  (`$XDG_DATA_HOME/skopos`), not in the directory `skopos serve` was started
+  in. An existing `./skopos.db` is still used first.
+- `skopos install` warns when `jq`, which the hooks need, is missing.
+- The installer says what to run next after a first install.
+- The README has one quick start, from install to a first agent session.
+
+### Fixed
+
+- **The Docker image is reachable through its published port.** The server
+  listened on loopback inside the container.
+- Sessions get an id on machines without `uuidgen`. The briefing said that
+  status reporting was off, and reports were spread over several sessions.
+- `skopos setup` and the remote guide print `skopos install` commands that
+  work: they lacked `--agent`.
+- `skopos setup` stops when its input ends. With no server to reach, "Try
+  again?" repeated for ever in a script.
+- `skopos install` refuses an unknown `--workflow` before it writes anything.
+- Updating the client config keeps the other settings of its `[client]`
+  section, such as `capture`.
+
 ## [0.58.5] — 2026-12-30
 
 ### Changed

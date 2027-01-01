@@ -41,7 +41,15 @@ docker run -d \
   skopos serve
 ```
 
-The SQLite database (`skopos.db`) is written to `/app`. Mount a volume to persist data across restarts. Use a local Docker volume or a host directory on local disk, not an NFS or SMB mount: SQLite over a network filesystem is slow and can corrupt (skopos warns at startup). For shared storage, see the Litestream setup in the [Nomad guide](nomad.md).
+`SKOPOS_API_KEY` is required: the image listens on every interface
+(`SERVER_HOST=0.0.0.0`), since loopback inside a container can't be reached
+through a published port, and the server refuses to do that without a key.
+`SERVER_HOST` in the environment wins over `server.host` in a mounted
+`skopos-config.toml`; set it to change the address.
+
+The SQLite database and the code indexes are written under `/app`
+(`/app/.local/share/skopos`; a `/app/skopos.db` from an earlier image is still
+used). Mount a volume to persist data across restarts. Use a local Docker volume or a host directory on local disk, not an NFS or SMB mount: SQLite over a network filesystem is slow and can corrupt (skopos warns at startup). For shared storage, see the Litestream setup in the [Nomad guide](nomad.md).
 
 ## Environment variables
 
