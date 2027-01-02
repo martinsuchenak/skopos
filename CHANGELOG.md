@@ -7,7 +7,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 **Upgrade:** `skopos worker check` now fails in cases it passed before (see
-below), and so can a script that runs it. A running worker is not affected.
+below), and so can a script that runs it or the one-line worker installer,
+which now exits with an error when it starts no service. A running worker is
+not affected, except one that gets its server from `SKOPOS_SERVER_URL` and
+its key from a `[client]` that names another URL: it keeps running and logs
+an error, and `worker install` refuses it until `skopos-worker.env` has
+`SKOPOS_API_KEY`, also when both URLs lead to the same server.
 
 ### Changed
 
@@ -15,11 +20,18 @@ below), and so can a script that runs it. A running worker is not affected.
   OK" with a key the server refuses, a server that is down, a workspace the
   key does not reach, and a Claude Code nobody logged in. `worker install`
   does not start the service with a refused key or without the login; with
-  the other two it starts it and says what waits. The one-line worker
-  installer stops before the service when the check fails.
+  the other two it starts it and says what waits, and the check exits with 3
+  in place of 1. The one-line worker installer stops before the service when
+  the check fails, says which of the two it is, and exits with an error.
 - **The worker commands find the config from any folder.** `worker`, `worker
   check`, `install` and `runner` read `~/.config/skopos/skopos-config.toml`
-  when the current folder has no `skopos-config.toml`, as `worker pause` did.
+  when the current folder has no `skopos-config.toml` with a `[worker]`
+  section, and so do `worker pause` and `resume`.
+- **`skopos worker init` asks before it takes `SKOPOS_API_KEY` from your
+  shell,** and never takes one that is for another server.
+- **`worker check` and a worker started by hand say when your shell's
+  `SKOPOS_SERVER_URL` or `SKOPOS_API_KEY` differs from the worker's own.** It
+  wins, as before, but the service doesn't see it.
 - **A worker on the server's own machine needs no key** when the server has
   none.
 
@@ -28,8 +40,10 @@ below), and so can a script that runs it. A running worker is not affected.
 - `skopos worker init --server-url` was ignored without a word when the
   config already named another server for the machine's agents. The worker's
   server now goes in `skopos-worker.env`, and the agents keep theirs.
-- The commands `skopos worker init` prints name the config when they would
-  not find it.
+- A new worker on another server than the machine's agents no longer sends
+  that server the agents' key from `[client]` when it has none of its own.
+- The commands that `skopos worker init`, the runner wizard and the installer
+  print work from any folder, also with a space or a `$` in the path.
 - Enter through the runner wizard no longer adds this machine's Claude login
   a second time.
 

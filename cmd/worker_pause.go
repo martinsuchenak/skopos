@@ -80,8 +80,11 @@ func workerTargetFlags() []cli.Flag {
 // skopos-config.toml here, else in ~/.config/skopos (where install puts a
 // worker's).
 func workerTarget(cmd *cli.Command) (*worker.Client, string, error) {
-	cfgPath := findConfigFile(cmd)
-	if _, _, err := loadWorkerEnvFile(defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))); err != nil {
+	cfgPath := findWorkerConfigFile(cmd)
+	envFile := defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))
+	shell := readShellEnv()
+	fileKeys, _, err := loadWorkerEnvFile(envFile)
+	if err != nil {
 		return nil, "", err
 	}
 	if err := srvurl.SetDNSServer(os.Getenv("SKOPOS_DNS_SERVER")); err != nil {
@@ -91,10 +94,18 @@ func workerTarget(cmd *cli.Command) (*worker.Client, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	key := resolveClientSetting(cmd.GetString("api-key"), "SKOPOS_API_KEY", "", clientCfg.APIKey)
 	server := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
+	key, foreignKey := workerKey(cmd.GetString("api-key"), server, clientCfg, fileKeys)
+	if stdinIsTerminal() {
+		if n := shell.shellNote(envFile, clientCfg, server, key, strings.Join(append([]string{"skopos", "worker"}, cmd.Name, "..."), " ")); n != "" {
+			_, _ = fmt.Fprintln(os.Stderr, "WARNING: "+n)
+		}
+	}
 	home, _ := os.UserHomeDir()
 	if key == "" && !serverTakesNoKey(expandTilde(server, home)) {
+		if foreignKey {
+			return nil, "", fmt.Errorf("no API key for %s: %s; set SKOPOS_API_KEY in skopos-worker.env", server, foreignKeyNote(clientCfg))
+		}
 		return nil, "", fmt.Errorf("no API key: set SKOPOS_API_KEY or run this where the worker's env file is")
 	}
 	id := resolveWorkerSetting(cmd.GetString("worker-id"), "SKOPOS_WORKER_ID", "")

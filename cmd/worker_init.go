@@ -41,10 +41,15 @@ func workerInitCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
+			if o.Client, err = readClientSection(cfgPath); err != nil {
+				return err
+			}
 			interactive := stdinIsTerminal()
 			in := bufio.NewReader(os.Stdin)
 			if interactive {
 				askWorkerInit(in, os.Stdout, &o, promptSecret)
+			} else {
+				dropForeignKey(os.Stdout, &o)
 			}
 			repos, secrets, err := prepareWorkerRepos(ctx, os.Stdout, o)
 			if err != nil {
@@ -135,9 +140,16 @@ func runWorkerInitRepos(out io.Writer, configPath, serverURL string, repos []rep
 	if err := writeWorkerEnvFile(out, configPath); err != nil {
 		return err
 	}
-	serverURL, err := settleWorkerServer(out, configPath, serverURL)
+	serverURL, own, err := settleWorkerServer(out, configPath, serverURL)
 	if err != nil {
 		return err
+	}
+	if own && secrets["SKOPOS_API_KEY"] == "" {
+		// An empty line to fill in. It also keeps [client]'s key, which is
+		// for another server, from standing in for the worker's.
+		if _, err := appendEnvVar(workerEnvFilePath(configPath), "SKOPOS_API_KEY", ""); err != nil {
+			return err
+		}
 	}
 	keys := make([]string, 0, len(secrets))
 	for k := range secrets {
@@ -173,41 +185,28 @@ func runWorkerInitRepos(out io.Writer, configPath, serverURL string, repos []rep
 	return nil
 }
 
-// configArg is the --config a printed command needs to find configPath from
-// this folder ("" when it finds it by itself).
-func configArg(configPath string) string {
-	if same, err := sameFile(findConfig(configFileName), configPath); err == nil && same {
-		return ""
-	}
-	if strings.ContainsAny(configPath, " '\"$") {
-		return fmt.Sprintf(" --config %q", configPath)
-	}
-	return " --config " + configPath
-}
-
 // settleWorkerServer makes the worker use serverURL when the config's
 // [client] names another server, by putting it in the env file, and returns
-// the server the worker will use.
-func settleWorkerServer(out io.Writer, configPath, serverURL string) (string, error) {
+// the server the worker will use, and whether that is one of its own.
+func settleWorkerServer(out io.Writer, configPath, serverURL string) (server string, own bool, err error) {
 	client, err := readClientSection(configPath)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	trim := func(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
-	if serverURL == "" || trim(serverURL) == trim(client.ServerURL) {
-		return client.ServerURL, nil
+	if serverURL == "" || sameServer(serverURL, client.ServerURL) {
+		return client.ServerURL, false, nil
 	}
 	envPath := workerEnvFilePath(configPath)
 	added, err := appendEnvVar(envPath, "SKOPOS_SERVER_URL", serverURL)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !added {
 		_, _ = fmt.Fprintf(out, "%s already sets SKOPOS_SERVER_URL — left as it is; change it there if the worker's server is %s\n", envPath, serverURL)
-		return serverURL, nil
+		return serverURL, true, nil
 	}
 	_, _ = fmt.Fprintf(out, "%s names another server (%s), which this machine's agents and CLI keep.\nThe worker uses %s: SKOPOS_SERVER_URL in %s\n", configPath, client.ServerURL, serverURL, envPath)
-	return serverURL, nil
+	return serverURL, true, nil
 }
 
 // writeWorkerEnvFile creates skopos-worker.env next to the config if absent
@@ -387,6 +386,8 @@ type workerInitOptions struct {
 	Push       string // github | gitea | none | auto
 	TokenEnv   string
 	APIKey     string // SKOPOS_API_KEY from the environment, or asked
+	ShellURL   string // SKOPOS_SERVER_URL from the environment: whose key that is
+	Client     clientConfig
 	Token      string // the push token, from the environment, or asked
 	// The claude account's credential from the environment
 	// (claudeEnvKeys); none = the machine's own Claude login.
@@ -403,6 +404,7 @@ func workerInitOptionsFrom(cmd *cli.Command) (workerInitOptions, error) {
 		Push:       strings.ToLower(strings.TrimSpace(cmd.GetString("push"))),
 		TokenEnv:   strings.TrimSpace(cmd.GetString("push-token-env")),
 		APIKey:     os.Getenv("SKOPOS_API_KEY"),
+		ShellURL:   os.Getenv("SKOPOS_SERVER_URL"),
 	}
 	o.ClaudeEnv, o.ClaudeValue = claudeCredential()
 	switch o.Push {
@@ -434,6 +436,32 @@ func workerInitOptionsFrom(cmd *cli.Command) (workerInitOptions, error) {
 	return o, nil
 }
 
+// keyIsFor is the other server the environment's SKOPOS_API_KEY belongs to:
+// the one SKOPOS_SERVER_URL names beside it, or the one [client] has the same
+// key for ("" = nothing says it is not for the worker's server).
+func (o *workerInitOptions) keyIsFor() string {
+	server := cmp.Or(o.ServerURL, o.Client.ServerURL)
+	switch {
+	case o.APIKey == "" || server == "":
+		return ""
+	case o.ShellURL != "":
+		if !sameServer(o.ShellURL, server) {
+			return o.ShellURL
+		}
+	case o.APIKey == o.Client.APIKey && o.Client.ServerURL != "" && !sameServer(o.Client.ServerURL, server):
+		return o.Client.ServerURL
+	}
+	return ""
+}
+
+// dropForeignKey leaves out an environment's key that is for another server.
+func dropForeignKey(out io.Writer, o *workerInitOptions) {
+	if other := o.keyIsFor(); other != "" {
+		_, _ = fmt.Fprintf(out, "SKOPOS_API_KEY in this environment is the key for %s, so the worker does not get it.\n", other)
+		o.APIKey = ""
+	}
+}
+
 // askWorkerInit fills in, at a terminal, what neither flags nor the
 // environment gave: the server, a workspace, the worker key, each clone
 // (offering to clone it), and the push token for GitHub repos.
@@ -449,6 +477,15 @@ func askWorkerInit(in *bufio.Reader, out io.Writer, o *workerInitOptions, secret
 	for len(o.Workspaces) == 0 {
 		if ws := promptTo(in, out, "Workspace this worker serves (e.g. github.com/you/repo)", ""); ws != "" {
 			o.Workspaces = []string{ws}
+		}
+	}
+	dropForeignKey(out, o)
+	if o.APIKey != "" {
+		// Often the key this machine's agents use, which may do more or less
+		// than a worker's.
+		say("\nSKOPOS_API_KEY is set in this shell.\n")
+		if a := strings.ToLower(promptTo(in, out, "Is it the key you made for this worker? [y/N]", "")); !strings.HasPrefix(a, "y") {
+			o.APIKey = ""
 		}
 	}
 	if o.APIKey == "" && serverTakesNoKey(o.ServerURL) {

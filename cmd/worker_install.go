@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,7 +54,7 @@ func workerInstallCmd() *cli.Command {
 				user:      cmd.GetString("user"),
 				path:      cmd.GetString("path"),
 				envFile:   cmd.GetString("env-file"),
-				config:    findConfigFile(cmd),
+				config:    findWorkerConfigFile(cmd),
 			})
 		},
 	}
@@ -70,7 +71,7 @@ func workerCheckCmd() *cli.Command {
 			&cli.StringFlag{Name: "env-file", Usage: "Env file to load (default: skopos-worker.env next to the config)", EnvVars: []string{"SKOPOS_WORKER_ENV"}},
 		},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
-			cfgPath := findConfigFile(cmd)
+			cfgPath := findWorkerConfigFile(cmd)
 			fmt.Println("Checking " + cfgPath)
 			home, _ := os.UserHomeDir()
 			problems, held, notes, err := workerChecks(cfgPath, defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file")), os.Getenv("PATH"), home, true)
@@ -89,9 +90,9 @@ func workerCheckCmd() *cli.Command {
 				return fmt.Errorf("%d problem(s) — fix them before starting the worker", len(problems))
 			}
 			if len(held) > 0 {
-				fmt.Println("the config is complete, but the worker would not take all its work:")
+				fmt.Println("config OK, but something the worker needs isn't ready yet")
 				printHeld(os.Stdout, held)
-				return fmt.Errorf("%d check(s) fail — the worker starts, and holds that work back until they pass", len(held))
+				return exitError{fmt.Errorf("%d check(s) don't pass yet: a worker started now waits for them", len(held)), exitHeld}
 			}
 			fmt.Println("config OK — the worker can start")
 			return nil
@@ -385,7 +386,7 @@ func workerChecks(configPath, envFile, pathEnv, home string, stages bool) (probl
 		if u, uerr := user.LookupId(name); uerr == nil {
 			name = u.Username
 		}
-		return problems, held, []string{fmt.Sprintf("the stage check and the Claude login check did not run: they would run as root, and the worker runs as %s. Run them as that user: sudo -u %s skopos worker check --config %s", name, name, configPath)}, nil
+		return problems, held, []string{fmt.Sprintf("the stage check and the Claude login check did not run: they would run as root, and the worker runs as %s. Run them as that user: sudo -u %s skopos worker check --config %s", name, name, shellWord(configPath))}, nil
 	}
 	restore := isolateEnv(map[string]string{"PATH": pathEnv, "HOME": home})
 	defer restore()
@@ -409,7 +410,7 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) (problems, held
 	// file — never the installer's shell: an exported SKOPOS_API_KEY (normal
 	// for anyone using skopos in remote mode) made the check pass while the
 	// service restart-looped without a key (review M9).
-	ambientKey := os.Getenv("SKOPOS_API_KEY") != ""
+	shell, at := readShellEnv(), configArg(configPath)
 	restore := isolateEnv(map[string]string{"PATH": pathEnv, "HOME": home})
 	defer restore()
 	var fileKeys []string
@@ -433,15 +434,31 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) (problems, held
 
 	// The SAME precedence the daemon uses (review N1): environment (which
 	// now includes the env file), then [client].
-	key := resolveClientSetting("", "SKOPOS_API_KEY", "", file.Client.APIKey)
-	serverURL := resolveClientSetting("", "SKOPOS_SERVER_URL", "http://localhost:8080", file.Client.ServerURL)
+	client := clientConfig{ServerURL: file.Client.ServerURL, APIKey: file.Client.APIKey}
+	serverURL := resolveClientSetting("", "SKOPOS_SERVER_URL", "http://localhost:8080", client.ServerURL)
+	key, foreignKey := workerKey("", serverURL, client, fileKeys)
+	if foreignKey {
+		key = "" // never sent from here, whatever a running worker does
+	}
+	if names, own := shell.overrides(envFile, client); len(names) > 0 {
+		note := "this shell sets " + strings.Join(names, " and ") + " to another value than the worker's own."
+		if slices.Contains(names, "SKOPOS_SERVER_URL") {
+			note += fmt.Sprintf(" The service uses %s, but 'skopos worker' run by hand here would use %s.", own, shell.server)
+		} else {
+			note += " The service doesn't see it, but 'skopos worker' run by hand here would use it."
+		}
+		fmt.Println("note: " + note + " To run it by hand as the service does: " + withoutShellEnv(names, "skopos worker"+at))
+	}
 	askServer := !placeholderish(key) && !placeholderish(serverURL)
 	if key == "" && askServer && serverTakesNoKey(expandTilde(serverURL, home)) {
 		fmt.Println("note: no API key, and the server at " + serverURL + " asks for none")
 	} else if key == "" {
 		askServer = false
 		msg := "no API key: set [client].api_key or SKOPOS_API_KEY in skopos-worker.env"
-		if ambientKey {
+		if foreignKey {
+			msg = fmt.Sprintf("no API key for %s: set SKOPOS_API_KEY in skopos-worker.env (%s)", serverURL, foreignKeyNote(client))
+		}
+		if shell.key != "" {
 			msg += " (SKOPOS_API_KEY is set in this shell, but the service will not see it)"
 		}
 		problems = append(problems, msg)

@@ -41,13 +41,27 @@ login). They go into `skopos-worker.env` (0600); the config is
 `~/.config/skopos/skopos-config.toml`. Run it again later and it keeps an
 existing `[worker]` section: it upgrades the binary and re-checks.
 
+The script exits with an error when `worker check` fails, because it then
+starts no service. It says whether the config needs fixing or only waits for
+something else, such as a server that is down. (`worker check` itself exits
+with 1 for the first and 3 for the second.)
+
 - **Where the commands look for the config:** `--config`, else
-  `skopos-config.toml` in the current folder, else
-  `~/.config/skopos/skopos-config.toml`, where this command puts it. So
-  `skopos worker check` and the others work from any folder.
+  `skopos-config.toml` in the current folder when it has a `[worker]`
+  section, else `~/.config/skopos/skopos-config.toml`, where this command
+  puts it. So `skopos worker check` and the others work from any folder.
 - **A machine whose agents use another server** keeps its `[client]`
   section. The worker's own server then goes in `skopos-worker.env` as
-  `SKOPOS_SERVER_URL`, which the worker alone reads.
+  `SKOPOS_SERVER_URL`, which the worker alone reads. It needs a key of its
+  own there: `[client]`'s `api_key` is for the server `[client]` names, so
+  `worker init` leaves an empty `SKOPOS_API_KEY=` line to fill in, and the
+  worker doesn't start without it.
+- **`SKOPOS_SERVER_URL` and `SKOPOS_API_KEY` in your shell** win over the
+  env file, but a service never sees them. So `skopos worker` run by hand can
+  join another server than the service does; `worker check` and the worker
+  itself say so, with the command that leaves them out. `worker init` asks
+  before it takes the exported key, and never takes one that is for another
+  server.
 - **On the server's own machine,** when the server has no key set, the
   worker needs none either.
 
@@ -62,8 +76,8 @@ curl -fsSL https://github.com/martinsuchenak/skopos/releases/latest/download/ins
 #    In a terminal it asks for the key, an existing clone (Enter: the worker
 #    clones the repository itself) and the push, then offers
 #    the runner wizard. --repo PATH, --clone and --push github|gitea|none
-#    answer up front; SKOPOS_API_KEY, GH_TOKEN and a Claude credential are
-#    taken from the environment.
+#    answer up front; SKOPOS_API_KEY (it asks first), GH_TOKEN and a Claude
+#    credential are taken from the environment.
 skopos worker init --server-url https://skopos.example.com \
                    --workspace github.com/you/repo
 

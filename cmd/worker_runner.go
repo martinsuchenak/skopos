@@ -62,7 +62,7 @@ func workerRunnerCmd() *cli.Command {
 					&cli.BoolFlag{Name: "probe", Usage: "Run a one-prompt smoke test after writing"},
 				},
 				Run: func(ctx context.Context, cmd *cli.Command) error {
-					cfgPath := findConfigFile(cmd)
+					cfgPath := findWorkerConfigFile(cmd)
 					envPath := defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))
 					if envPath == "" {
 						envPath = workerEnvFilePath(cfgPath)
@@ -138,7 +138,7 @@ func stdinIsTerminal() bool {
 // loadWorkerForTools loads the env file and the whole [worker] section the
 // way the daemon does, for list/test.
 func loadWorkerForTools(cmd *cli.Command) (*worker.Config, string, error) {
-	cfgPath := findConfigFile(cmd)
+	cfgPath := findWorkerConfigFile(cmd)
 	if _, _, err := loadWorkerEnvFile(defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))); err != nil {
 		return nil, "", err
 	}
@@ -605,17 +605,29 @@ func tomlStrList(xs []string) string {
 }
 
 // appendEnvVar adds KEY=VALUE to the env file (created 0600) unless KEY is
-// already set there. Returns whether it wrote.
+// already set there; a KEY= with no value gets this one. Returns whether it
+// wrote.
 func appendEnvVar(path, key, value string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	for _, l := range strings.Split(string(raw), "\n") {
+	lines, empty := strings.Split(string(raw), "\n"), -1
+	for i, l := range lines {
 		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "export "))
-		if k, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == key {
-			return false, nil
+		if k, v, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == key {
+			if v = strings.TrimSpace(v); value == "" || v != "" && v != `""` {
+				return false, nil
+			}
+			empty = i
 		}
+	}
+	if empty >= 0 {
+		lines[empty] = key + "=" + value
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			return false, err
+		}
+		return true, os.Chmod(path, 0o600)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -755,7 +767,7 @@ func runRunnerWizard(ctx context.Context, in *bufio.Reader, out io.Writer, cfgPa
 	smokeTest := func(account string) {
 		if yes("\nRun a smoke test now (one real prompt through the locked-down runner)", true) {
 			if err := probeAndPrint(ctx, out, cfgPath, envPath, account); err != nil {
-				say("The runner is configured, but the smoke test failed: %v\nFix it, then re-run: skopos worker runner test %s\n", err, ri.Name)
+				say("The runner is configured, but the smoke test failed: %v\nFix it, then re-run: skopos worker runner test %s%s\n", err, ri.Name, configArg(cfgPath))
 			}
 		}
 	}
@@ -894,7 +906,7 @@ func runRunnerWizard(ctx context.Context, in *bufio.Reader, out io.Writer, cfgPa
 		say("  NOTE: %s\n", n)
 	}
 	smokeTest(ri.Account)
-	say("\nNext:\n  - route stages to it on the server: skopos workspace pipeline set --stage review --runners %s\n  - review all runners: skopos worker runner list\n  - restart the worker to pick it up\n", ri.Name)
+	say("\nNext:\n  - route stages to it on the server: skopos workspace pipeline set --stage review --runners %s\n  - review all runners: skopos worker runner list%s\n  - restart the worker to pick it up\n", ri.Name, configArg(cfgPath))
 	return nil
 }
 
