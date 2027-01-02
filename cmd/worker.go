@@ -67,15 +67,27 @@ func workerCmd() *cli.Command {
 			if err := srvurl.SetDNSServer(resolveWorkerSetting(cmd.GetString("dns-server"), "SKOPOS_DNS_SERVER", "")); err != nil {
 				return err
 			}
-			clientCfg, err := readClientSection(cmd.GetString("config"))
+			cfgPath := findConfigFile(cmd)
+			clientCfg, err := readClientSection(cfgPath)
 			if err != nil {
 				return err
 			}
 			key := resolveClientSetting(cmd.GetString("api-key"), "SKOPOS_API_KEY", "", clientCfg.APIKey)
-			if key == "" {
-				return fmt.Errorf("--api-key or SKOPOS_API_KEY is required (mint a worker-scoped key: skopos key create --name <host> --workspace <id>)")
-			}
 			home, _ := os.UserHomeDir()
+			serverURL := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
+			if key == "" {
+				// A server on this machine without authentication takes no
+				// key. One that is not up yet may be such a server (both
+				// start at boot), so only one that asks for a key is a
+				// reason to stop.
+				open, oerr := serverOpen(ctx, expandTilde(serverURL, home))
+				switch {
+				case oerr != nil:
+					warnings = append(warnings, fmt.Sprintf("no API key, which only a server without authentication accepts, and %s can't be asked yet: %v", serverURL, oerr))
+				case !open:
+					return fmt.Errorf("--api-key or SKOPOS_API_KEY is required: %s asks for a key (mint a worker-scoped one: skopos key create --name <host> --workspace <id> --worker)", serverURL)
+				}
+			}
 			cfg := &worker.Config{
 				ID:         resolveWorkerSetting(cmd.GetString("worker-id"), "SKOPOS_WORKER_ID", ""),
 				StateDir:   resolveWorkerSetting(cmd.GetString("state-dir"), "SKOPOS_WORKER_STATE", defaultStateDir),
@@ -85,7 +97,7 @@ func workerCmd() *cli.Command {
 			// accounts, timeouts, MCP deny) rides on top when present.
 			// StateDir stays unexpanded here so the config comparison sees
 			// the flag default — Default() expands ~ for everything (H2).
-			if err := loadWorkerConfigFile(cfg, cmd.GetString("config")); err != nil {
+			if err := loadWorkerConfigFile(cfg, cfgPath); err != nil {
 				return err
 			}
 			if err := cfg.Default(home); err != nil {
@@ -96,7 +108,7 @@ func workerCmd() *cli.Command {
 			}
 			// What a kit's sandboxed commands may not read: this worker's
 			// own env file and config.
-			cfg.SetSecretFiles(workerEnvFileFlag(cmd), configFileFor(cmd))
+			cfg.SetSecretFiles(workerEnvFileFlag(cmd), cfgPath)
 
 			// The log output (--log-output-url): the worker's own lines and
 			// every run's log go there too. Read through the env file, like
@@ -115,7 +127,6 @@ func workerCmd() *cli.Command {
 			for _, warn := range cfg.WrapperWarnings() {
 				log.Warn(warn)
 			}
-			serverURL := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
 			client := worker.NewClient(expandTilde(serverURL, home), key)
 			client.SetPollInterval(cfg.PollEvery)
 			w := worker.New(cfg, client, log)
@@ -257,7 +268,7 @@ func resolveWorkerSetting(flagVal, envName, flagDefault string) string {
 // skopos-worker.env next to the config when it exists (the service installs
 // never embed secrets in the unit/plist — the daemon pulls them in itself).
 func workerEnvFileFlag(cmd *cli.Command) string {
-	return defaultWorkerEnvFile(configFileFor(cmd), cmd.GetString("env-file"))
+	return defaultWorkerEnvFile(findConfigFile(cmd), cmd.GetString("env-file"))
 }
 
 // defaultWorkerEnvFile is the shared lookup for the daemon, check and

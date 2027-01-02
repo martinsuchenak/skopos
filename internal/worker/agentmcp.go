@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -101,9 +102,28 @@ type whoamiAnswer struct {
 		Approver bool   `json:"approver"`
 		Admin    bool   `json:"admin"`
 		// Worker: nil from a server before worker keys.
-		Worker       *bool    `json:"worker"`
-		Capabilities []string `json:"capabilities"`
+		Worker        *bool    `json:"worker"`
+		AllWorkspaces bool     `json:"all_workspaces"`
+		Capabilities  []string `json:"capabilities"`
 	} `json:"key"`
+	// Workspaces are the registered workspaces the key reaches, through a
+	// group too (nil from a server that does not say).
+	Workspaces []struct {
+		ID string `json:"id"`
+	} `json:"workspaces"`
+}
+
+// whoamiStatusError is an answer other than 200.
+type whoamiStatusError struct {
+	code   int
+	status string
+}
+
+func (e *whoamiStatusError) Error() string { return "whoami answered " + e.status }
+
+// refused: the server does not accept the credential.
+func (e *whoamiStatusError) refused() bool {
+	return e.code == http.StatusUnauthorized || e.code == http.StatusForbidden
 }
 
 // whoami asks the server what key may do.
@@ -121,7 +141,7 @@ func whoami(ctx context.Context, base, key string) (*whoamiAnswer, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("whoami answered %s", resp.Status)
+		return nil, &whoamiStatusError{code: resp.StatusCode, status: resp.Status}
 	}
 	var who whoamiAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&who); err != nil {
@@ -176,6 +196,9 @@ func CheckWorkerKey(ctx context.Context, base, key string) (warnings []string, e
 	}
 	switch {
 	case who.Root || who.Key == nil:
+		if open, oerr := ServerOpen(ctx, base); oerr == nil && open {
+			return nil, nil // every key is root there, and so is none
+		}
 		return []string{"the worker runs with the root key; give it a scoped key for its workspaces (skopos key create --workspace <id> --worker)"}, nil
 	case who.Key.Admin:
 		return nil, fmt.Errorf("the worker's key holds the admin permission; a worker must not be able to change policy or configuration — remove it (skopos key edit <id> --no-admin) or mint a plain scoped key")
@@ -187,6 +210,70 @@ func CheckWorkerKey(ctx context.Context, base, key string) (warnings []string, e
 		return []string{fmt.Sprintf("the worker's key is not marked as a worker key: it will get no runs of a workspace whose MCP servers the server holds (skopos key edit %s --worker)", who.Key.ID)}, nil
 	}
 	return nil, nil
+}
+
+// ServerOpen reports whether the server asks for no key: one without
+// authentication, which listens on its own machine only. The error is a
+// server that cannot be asked.
+func ServerOpen(ctx context.Context, base string) (bool, error) {
+	who, err := whoami(ctx, base, "")
+	if err != nil {
+		var st *whoamiStatusError
+		if errors.As(err, &st) && st.refused() {
+			return false, nil
+		}
+		return false, err
+	}
+	return who.Root, nil
+}
+
+// KeyReport is what `skopos worker check` learns from the server about the
+// worker's key.
+type KeyReport struct {
+	// Problems keep the worker from working until its key is changed here.
+	Problems []string
+	// Held is what the worker takes up by itself once it is put right
+	// elsewhere: a server that is down, a workspace missing from the key.
+	Held []string
+	// Notes are what works, and should be different.
+	Notes []string
+}
+
+// CheckKey asks the server about the worker's key: whether it is accepted,
+// what CheckWorkerKey says of it, and which of the workspaces it reaches.
+func CheckKey(ctx context.Context, base, key string, workspaces []string) KeyReport {
+	var r KeyReport
+	who, err := whoami(ctx, base, key)
+	if err != nil {
+		var st *whoamiStatusError
+		switch {
+		case errors.As(err, &st) && st.refused():
+			r.Problems = append(r.Problems, fmt.Sprintf("the server at %s refuses the worker's key (%s): mint one with skopos key create --name <host> --workspace <id> --worker and put it in skopos-worker.env as SKOPOS_API_KEY", base, st.status))
+		case errors.As(err, &st):
+			r.Held = append(r.Held, fmt.Sprintf("all work: %s does not answer as a skopos server (%s to /api/whoami)", base, st.status))
+		default:
+			r.Held = append(r.Held, fmt.Sprintf("all work: the server at %s can't be asked: %v", base, err))
+		}
+		return r
+	}
+	warnings, err := CheckWorkerKey(ctx, base, key)
+	if err != nil {
+		r.Problems = append(r.Problems, err.Error())
+	}
+	r.Notes = append(r.Notes, warnings...)
+	if who.Root || who.Key == nil || who.Key.AllWorkspaces || who.Workspaces == nil {
+		return r
+	}
+	reach := map[string]bool{}
+	for _, ws := range who.Workspaces {
+		reach[ws.ID] = true
+	}
+	for _, id := range workspaces {
+		if !reach[id] {
+			r.Held = append(r.Held, fmt.Sprintf("workspace %s: the worker's key does not reach it. Register it if the server does not have it (skopos workspace add --id %s), then give the key all its workspaces: skopos key edit %s --workspace <id>,<id>", id, id, who.Key.ID))
+		}
+	}
+	return r
 }
 
 // mcpConfigJSON builds the MCP config a run gets: its other servers plus,

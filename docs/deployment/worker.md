@@ -41,6 +41,16 @@ login). They go into `skopos-worker.env` (0600); the config is
 `~/.config/skopos/skopos-config.toml`. Run it again later and it keeps an
 existing `[worker]` section: it upgrades the binary and re-checks.
 
+- **Where the commands look for the config:** `--config`, else
+  `skopos-config.toml` in the current folder, else
+  `~/.config/skopos/skopos-config.toml`, where this command puts it. So
+  `skopos worker check` and the others work from any folder.
+- **A machine whose agents use another server** keeps its `[client]`
+  section. The worker's own server then goes in `skopos-worker.env` as
+  `SKOPOS_SERVER_URL`, which the worker alone reads.
+- **On the server's own machine,** when the server has no key set, the
+  worker needs none either.
+
 Step by step instead:
 
 ```bash
@@ -144,7 +154,9 @@ the wrong credentials.
 directory is missing or was never logged in: a Codex `CODEX_HOME` (or the
 account's `login_dir`) without `auth.json`, or a Claude `CLAUDE_CONFIG_DIR`
 (or `login_dir`) without `.credentials.json`. On macOS the Claude login is
-in the keychain, so only the directory is checked. Log in as the user the
+in the keychain, so only the directory is checked. Claude Code is also
+asked itself (`claude auth status`), which covers the machine's own login
+and the keychain. Log in as the user the
 worker runs as, so the files land where the service looks. Accounts on an
 API key (`CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`)
 don't need one. A running worker logs the problem and keeps going, so one
@@ -1431,9 +1443,9 @@ workspaces' config from the server. They list what the worker would hold
 back under the problems that keep it from starting:
 
 ```
-config OK — the worker can start
+the config is complete, but the worker would not take all its work:
 
-The worker holds these back until they pass (it checks again every 2 minutes; a change under [worker] needs a restart):
+The worker holds these back until they pass (it checks again by itself; a change under [worker] needs a restart):
   - workspace github.com/acme/shop, stage implement: not on the PATH runs get: bun (install, or link into a folder on the service's PATH)
   - workspace github.com/acme/shop, implement (push): the remote refuses the push token (GH_TOKEN): wrong, expired, or no write access (remote: Permission to acme/shop.git denied to acme-bot.)
   - runner codex (unless wrapped): codex's sandbox cannot start: this host does not let bubblewrap create a user namespace (allow unprivileged user namespaces, or run codex in a wrapper): bwrap: No permissions to create a new namespace
@@ -1887,6 +1899,17 @@ and state dir are kept.
 `skopos worker check` (and install's pre-start check) evaluates the config in
 the environment the service gets: its PATH, HOME and the env file, not your
 shell's. A `SKOPOS_API_KEY` exported in your shell doesn't count.
+
+It also asks the server about the key, and Claude Code whether it is logged
+in:
+
+- **Problems** keep `install` from starting the service: a key the server
+  refuses or that holds the admin permission, a claude account that uses a
+  login nobody made (`claude auth status`).
+- **Held back** is work the worker takes up by itself once it is put right: a
+  server that can't be reached, a workspace the key doesn't reach, a stage
+  that fails [the stage check](#the-stage-check). `check` fails on these
+  too; `install` lists them and starts the service.
 
 ## macOS note: Local Network permission
 

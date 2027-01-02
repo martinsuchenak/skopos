@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -81,12 +80,7 @@ func workerTargetFlags() []cli.Flag {
 // skopos-config.toml here, else in ~/.config/skopos (where install puts a
 // worker's).
 func workerTarget(cmd *cli.Command) (*worker.Client, string, error) {
-	cfgPath := configFileFor(cmd)
-	if _, err := os.Stat(cfgPath); err != nil && !filepath.IsAbs(cfgPath) {
-		if global := filepath.Join(GlobalConfigPath(), cfgPath); fileExists(global) {
-			cfgPath = global
-		}
-	}
+	cfgPath := findConfigFile(cmd)
 	if _, _, err := loadWorkerEnvFile(defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))); err != nil {
 		return nil, "", err
 	}
@@ -98,10 +92,11 @@ func workerTarget(cmd *cli.Command) (*worker.Client, string, error) {
 		return nil, "", err
 	}
 	key := resolveClientSetting(cmd.GetString("api-key"), "SKOPOS_API_KEY", "", clientCfg.APIKey)
-	if key == "" {
+	server := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
+	home, _ := os.UserHomeDir()
+	if key == "" && !serverTakesNoKey(expandTilde(server, home)) {
 		return nil, "", fmt.Errorf("no API key: set SKOPOS_API_KEY or run this where the worker's env file is")
 	}
-	server := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
 	id := resolveWorkerSetting(cmd.GetString("worker-id"), "SKOPOS_WORKER_ID", "")
 	if id == "" {
 		var file struct {
@@ -120,7 +115,6 @@ func workerTarget(cmd *cli.Command) (*worker.Client, string, error) {
 		h, _ := os.Hostname()
 		id = "worker-" + h
 	}
-	home, _ := os.UserHomeDir()
 	c := worker.NewClient(expandTilde(server, home), key)
 	return c, id, nil
 }

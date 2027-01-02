@@ -53,7 +53,7 @@ func workerInstallCmd() *cli.Command {
 				user:      cmd.GetString("user"),
 				path:      cmd.GetString("path"),
 				envFile:   cmd.GetString("env-file"),
-				config:    configFileFor(cmd),
+				config:    findConfigFile(cmd),
 			})
 		},
 	}
@@ -70,7 +70,8 @@ func workerCheckCmd() *cli.Command {
 			&cli.StringFlag{Name: "env-file", Usage: "Env file to load (default: skopos-worker.env next to the config)", EnvVars: []string{"SKOPOS_WORKER_ENV"}},
 		},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
-			cfgPath := configFileFor(cmd)
+			cfgPath := findConfigFile(cmd)
+			fmt.Println("Checking " + cfgPath)
 			home, _ := os.UserHomeDir()
 			problems, held, notes, err := workerChecks(cfgPath, defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file")), os.Getenv("PATH"), home, true)
 			if err != nil {
@@ -87,11 +88,12 @@ func workerCheckCmd() *cli.Command {
 				printHeld(os.Stdout, held)
 				return fmt.Errorf("%d problem(s) — fix them before starting the worker", len(problems))
 			}
-			fmt.Println("config OK — the worker can start")
 			if len(held) > 0 {
+				fmt.Println("the config is complete, but the worker would not take all its work:")
 				printHeld(os.Stdout, held)
-				return fmt.Errorf("%d stage check(s) fail — the worker holds those runs back until they pass", len(held))
+				return fmt.Errorf("%d check(s) fail — the worker starts, and holds that work back until they pass", len(held))
 			}
+			fmt.Println("config OK — the worker can start")
 			return nil
 		},
 	}
@@ -316,7 +318,28 @@ func placeholderish(v string) bool {
 
 // checkWorkerKey asks the server about the worker's key (swapped in tests,
 // which must not reach the network).
-var checkWorkerKey = worker.CheckWorkerKey
+var checkWorkerKey = worker.CheckKey
+
+// serverOpen asks whether the server takes requests without a key (swapped
+// in tests, which must not reach the network).
+var serverOpen = worker.ServerOpen
+
+// serverTakesNoKey: the server answers, and asks for no key.
+func serverTakesNoKey(serverURL string) bool {
+	if placeholderish(serverURL) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	open, err := serverOpen(ctx, serverURL)
+	return err == nil && open
+}
+
+// claudeLoginStatus asks Claude Code whether the accounts are logged in
+// (swapped in tests).
+var claudeLoginStatus = func(ctx context.Context, cfg *worker.Config, pathEnv string) []string {
+	return cfg.ClaudeLoginStatus(ctx, pathEnv)
+}
 
 // checkServerConfig asks the server for the runner definitions and the
 // workspaces' config and checks the result against this worker's file
@@ -341,26 +364,28 @@ var configOwner = otherOwner
 // tests: it starts bubblewrap and asks the remote about the push token).
 var stageCheck = func(ctx context.Context, cfg *worker.Config) (held, notes []string) { return cfg.StageCheck(ctx) }
 
-// workerChecks is runWorkerChecks plus, with stages, the stage check the
-// worker runs before it takes a workspace's runs: what it would hold back
-// (held). The worker starts with those and takes them up once they pass,
-// so they are not problems that keep the service from starting.
+// workerChecks is runWorkerChecks plus what the worker would hold back
+// (held): a server that is down, a workspace its key does not reach and,
+// with stages, what fails the stage check the worker runs before it takes a
+// workspace's runs. The worker starts with those and takes them up once
+// they pass, so they are not problems that keep the service from starting.
+// With stages it also asks Claude Code whether it is logged in.
 //
 // notes say what the stage check could not cover. It does not run as root
 // for a worker that runs as another user (install --system under sudo): git
 // refuses that user's clone to root and bubblewrap may start for root where
 // it would not for the user, so the result would not be the worker's.
 func workerChecks(configPath, envFile, pathEnv, home string, stages bool) (problems, held, notes []string, err error) {
-	problems, ws, err := baseWorkerChecks(configPath, envFile, pathEnv, home)
+	problems, held, ws, err := baseWorkerChecks(configPath, envFile, pathEnv, home)
 	if err != nil || ws == nil || !stages {
-		return problems, nil, nil, err
+		return problems, held, nil, err
 	}
 	if uid, other := configOwner(configPath); other {
 		name := strconv.Itoa(uid)
 		if u, uerr := user.LookupId(name); uerr == nil {
 			name = u.Username
 		}
-		return problems, nil, []string{fmt.Sprintf("the stage check did not run: it would run as root, and the worker runs as %s. Run it as that user: sudo -u %s skopos worker check --config %s", name, name, configPath)}, nil
+		return problems, held, []string{fmt.Sprintf("the stage check and the Claude login check did not run: they would run as root, and the worker runs as %s. Run them as that user: sudo -u %s skopos worker check --config %s", name, name, configPath)}, nil
 	}
 	restore := isolateEnv(map[string]string{"PATH": pathEnv, "HOME": home})
 	defer restore()
@@ -371,13 +396,15 @@ func workerChecks(configPath, envFile, pathEnv, home string, stages bool) (probl
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	held, notes = stageCheck(ctx, ws)
-	return problems, held, notes, nil
+	problems = append(problems, claudeLoginStatus(ctx, ws, pathEnv)...)
+	stageHeld, notes := stageCheck(ctx, ws)
+	return problems, append(held, stageHeld...), notes, nil
 }
 
-// baseWorkerChecks is runWorkerChecks; it also hands back the checked
-// config (nil without a [worker] section).
-func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *worker.Config, error) {
+// baseWorkerChecks is runWorkerChecks; it also hands back what the server's
+// answer about the key would hold back, and the checked config (nil without
+// a [worker] section).
+func baseWorkerChecks(configPath, envFile, pathEnv, home string) (problems, held []string, ws *worker.Config, err error) {
 	// Check in the environment the SERVICE gets — PATH, HOME and the env
 	// file — never the installer's shell: an exported SKOPOS_API_KEY (normal
 	// for anyone using skopos in remote mode) made the check pass while the
@@ -389,7 +416,7 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *wor
 	if envFile != "" {
 		keys, _, err := loadWorkerEnvFile(envFile)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		fileKeys = keys
 	}
@@ -401,14 +428,18 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *wor
 		Worker *worker.Config
 	}
 	if _, err := toml.DecodeFile(configPath, &file); err != nil {
-		return nil, nil, fmt.Errorf("parsing %s: %w", configPath, err)
+		return nil, nil, nil, fmt.Errorf("parsing %s: %w", configPath, err)
 	}
-	var problems []string
 
 	// The SAME precedence the daemon uses (review N1): environment (which
 	// now includes the env file), then [client].
 	key := resolveClientSetting("", "SKOPOS_API_KEY", "", file.Client.APIKey)
-	if key == "" {
+	serverURL := resolveClientSetting("", "SKOPOS_SERVER_URL", "http://localhost:8080", file.Client.ServerURL)
+	askServer := !placeholderish(key) && !placeholderish(serverURL)
+	if key == "" && askServer && serverTakesNoKey(expandTilde(serverURL, home)) {
+		fmt.Println("note: no API key, and the server at " + serverURL + " asks for none")
+	} else if key == "" {
+		askServer = false
 		msg := "no API key: set [client].api_key or SKOPOS_API_KEY in skopos-worker.env"
 		if ambientKey {
 			msg += " (SKOPOS_API_KEY is set in this shell, but the service will not see it)"
@@ -417,29 +448,31 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *wor
 	} else if placeholderish(key) {
 		problems = append(problems, "API key looks like a placeholder")
 	}
-	serverURL := resolveClientSetting("", "SKOPOS_SERVER_URL", "http://localhost:8080", file.Client.ServerURL)
 	if placeholderish(serverURL) {
 		problems = append(problems, "server URL looks like a placeholder: "+serverURL)
 	}
 
-	// What the server says about the key, when it can be asked: the
-	// service refuses to start with a key that holds the admin permission,
-	// so the check must not pass one. A server that is down or unreachable
-	// is not this check's finding.
-	if key != "" && !placeholderish(key) && !placeholderish(serverURL) {
-		kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if _, err := checkWorkerKey(kctx, expandTilde(serverURL, home), key); err != nil {
-			problems = append(problems, err.Error())
-		}
-		cancel()
-	}
-
-	ws := file.Worker
+	ws = file.Worker
 	if ws == nil {
-		return append(problems, "no [worker] section — run 'skopos worker init'"), nil, nil
+		return append(problems, "no [worker] section — run 'skopos worker init'"), nil, nil, nil
 	}
 	if err := ws.Default(home); err != nil {
 		problems = append(problems, err.Error())
+	}
+	// What the server says about the key: a service with a key it refuses
+	// takes no work, and one whose key holds the admin permission does not
+	// start, so the check must pass neither. A server that is down, or a
+	// workspace the key does not reach, can come right without the worker:
+	// those are held back, not problems.
+	if askServer {
+		kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		r := checkWorkerKey(kctx, expandTilde(serverURL, home), key, ws.Workspaces)
+		cancel()
+		problems = append(problems, r.Problems...)
+		held = append(held, r.Held...)
+		for _, n := range r.Notes {
+			fmt.Println("note: " + n)
+		}
 	}
 	if len(ws.FileAccounts()) == 0 {
 		problems = append(problems, "no [[worker.accounts]] configured — every run would fail for lack of a credential")
@@ -450,7 +483,7 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *wor
 	// What the server holds for this worker: its runner definitions decide
 	// what the accounts feed, and a managed workspace's config replaces the
 	// file's shared fields. The merged result is what the rest checks.
-	if key != "" && !placeholderish(key) && !placeholderish(serverURL) {
+	if askServer {
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		serverProblems, notes := checkServerConfig(sctx, ws, expandTilde(serverURL, home), key)
 		cancel()
@@ -547,15 +580,15 @@ func baseWorkerChecks(configPath, envFile, pathEnv, home string) ([]string, *wor
 			checkWrapper("repo "+id+" stage "+stage, p)
 		}
 	}
-	return problems, ws, nil
+	return problems, held, ws, nil
 }
 
-// printHeld lists what the stage check would hold back.
+// printHeld lists what the worker would hold back.
 func printHeld(out io.Writer, held []string) {
 	if len(held) == 0 {
 		return
 	}
-	_, _ = fmt.Fprint(out, "\nThe worker holds these back until they pass (it checks again every 2 minutes; a change under [worker] needs a restart):\n")
+	_, _ = fmt.Fprint(out, "\nThe worker holds these back until they pass (it checks again by itself; a change under [worker] needs a restart):\n")
 	for _, h := range held {
 		_, _ = fmt.Fprintln(out, "  - "+h)
 	}

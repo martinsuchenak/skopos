@@ -493,3 +493,41 @@ func TestRunnerWizardClaudeSubscriptionToken(t *testing.T) {
 		t.Fatalf("env file must have the variable to fill in:\n%s", env)
 	}
 }
+
+// Enter through the wizard after `worker init` picks this machine's Claude
+// login, which init's own account already uses: no second account.
+func TestRunnerWizardKeepsOneAccountPerLogin(t *testing.T) {
+	bin := t.TempDir()
+	fakeBin(t, bin, "claude", `echo "2.1.358 (Claude Code)"`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "skopos-config.toml")
+	if err := runWorkerInit(&strings.Builder{}, cfgPath, "https://s.example.internal", nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard := func(answers ...string) string {
+		t.Helper()
+		var out strings.Builder
+		in := bufio.NewReader(strings.NewReader(strings.Join(answers, "\n") + "\n"))
+		if err := runRunnerWizard(context.Background(), in, &out, cfgPath, filepath.Join(dir, "skopos-worker.env"), wizardEnv{}); err != nil {
+			t.Fatalf("wizard: %v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	// kind, model, effort, name, credentials: defaults; no smoke test.
+	out := wizard("", "", "", "", "", "n")
+	after, _ := os.ReadFile(cfgPath)
+	if string(after) != string(before) || !strings.Contains(out, `Account "claude-1" already is this runner with this login`) {
+		t.Fatalf("nothing to add:\n%s\n%s", out, after)
+	}
+	// Another login is another account.
+	wizard("", "", "", "", "3", "", "second", "", "", "n")
+	after, _ = os.ReadFile(cfgPath)
+	if !strings.Contains(string(after), `name = "second"`) {
+		t.Fatalf("a login of its own is added:\n%s", after)
+	}
+}

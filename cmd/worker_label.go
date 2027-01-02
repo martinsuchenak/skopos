@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/martinsuchenak/skopos/internal/labels"
@@ -95,12 +93,7 @@ func labelLine(id string, list []string) string {
 // [client] section of the config (here, else in ~/.config/skopos). The
 // worker's env file is not read: its key may not label a worker.
 func labelTarget(cmd *cli.Command) (server, key string, err error) {
-	cfgPath := configFileFor(cmd)
-	if _, err := os.Stat(cfgPath); err != nil && !filepath.IsAbs(cfgPath) {
-		if global := filepath.Join(GlobalConfigPath(), cfgPath); fileExists(global) {
-			cfgPath = global
-		}
-	}
+	cfgPath := findConfigFile(cmd)
 	clientCfg, err := readClientSection(cfgPath)
 	if err != nil {
 		return "", "", err
