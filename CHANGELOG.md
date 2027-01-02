@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.60.0] — 2027-01-02
 
 **Upgrade:** `skopos worker check` now fails in cases it passed before (see
 below), and so can a script that runs it or the one-line worker installer,
