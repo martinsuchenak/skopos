@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +62,7 @@ func workerRunnerCmd() *cli.Command {
 					&cli.BoolFlag{Name: "probe", Usage: "Run a one-prompt smoke test after writing"},
 				},
 				Run: func(ctx context.Context, cmd *cli.Command) error {
-					cfgPath := configFileFor(cmd)
+					cfgPath := findWorkerConfigFile(cmd)
 					envPath := defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))
 					if envPath == "" {
 						envPath = workerEnvFilePath(cfgPath)
@@ -137,7 +138,7 @@ func stdinIsTerminal() bool {
 // loadWorkerForTools loads the env file and the whole [worker] section the
 // way the daemon does, for list/test.
 func loadWorkerForTools(cmd *cli.Command) (*worker.Config, string, error) {
-	cfgPath := configFileFor(cmd)
+	cfgPath := findWorkerConfigFile(cmd)
 	if _, _, err := loadWorkerEnvFile(defaultWorkerEnvFile(cfgPath, cmd.GetString("env-file"))); err != nil {
 		return nil, "", err
 	}
@@ -604,17 +605,29 @@ func tomlStrList(xs []string) string {
 }
 
 // appendEnvVar adds KEY=VALUE to the env file (created 0600) unless KEY is
-// already set there. Returns whether it wrote.
+// already set there; a KEY= with no value gets this one. Returns whether it
+// wrote.
 func appendEnvVar(path, key, value string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	for _, l := range strings.Split(string(raw), "\n") {
+	lines, empty := strings.Split(string(raw), "\n"), -1
+	for i, l := range lines {
 		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "export "))
-		if k, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == key {
-			return false, nil
+		if k, v, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == key {
+			if v = strings.TrimSpace(v); value == "" || v != "" && v != `""` {
+				return false, nil
+			}
+			empty = i
 		}
+	}
+	if empty >= 0 {
+		lines[empty] = key + "=" + value
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			return false, err
+		}
+		return true, os.Chmod(path, 0o600)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -751,6 +764,13 @@ func runRunnerWizard(ctx context.Context, in *bufio.Reader, out io.Writer, cfgPa
 		ri.Name = ask("Runner name (letters, digits, - and _)", suggested)
 	}
 
+	smokeTest := func(account string) {
+		if yes("\nRun a smoke test now (one real prompt through the locked-down runner)", true) {
+			if err := probeAndPrint(ctx, out, cfgPath, envPath, account); err != nil {
+				say("The runner is configured, but the smoke test failed: %v\nFix it, then re-run: skopos worker runner test %s%s\n", err, ri.Name, configArg(cfgPath))
+			}
+		}
+	}
 	// Credentials.
 	switch kind {
 	case "claude":
@@ -834,6 +854,15 @@ func runRunnerWizard(ctx context.Context, in *bufio.Reader, out io.Writer, cfgPa
 		notes = append(notes, "command runners only run on wrapped stages: add a worker.profiles.<name>.<stage> with a wrapper for every stage that uses this runner (see docs/deployment/worker.md)")
 	}
 
+	// The same CLI, model, effort and login again is the same account: a
+	// second one would only share its limits. `worker init` writes one for
+	// this machine's Claude login, which is also every default here.
+	if a := sameAccount(cfg.Accounts, ri); a != nil {
+		say("\nAccount %q already is this runner with this login: nothing to add.\n", a.Name)
+		smokeTest(a.Name)
+		return nil
+	}
+
 	ri.Account = ask("Account name", ri.Name)
 	pri := 1
 	for _, a := range cfg.Accounts {
@@ -876,12 +905,23 @@ func runRunnerWizard(ctx context.Context, in *bufio.Reader, out io.Writer, cfgPa
 	for _, n := range notes {
 		say("  NOTE: %s\n", n)
 	}
-	if yes("\nRun a smoke test now (one real prompt through the locked-down runner)", true) {
-		if err := probeAndPrint(ctx, out, cfgPath, envPath, ri.Account); err != nil {
-			say("The runner is configured, but the smoke test failed: %v\nFix it, then re-run: skopos worker runner test %s\n", err, ri.Name)
+	smokeTest(ri.Account)
+	say("\nNext:\n  - route stages to it on the server: skopos workspace pipeline set --stage review --runners %s\n  - review all runners: skopos worker runner list%s\n  - restart the worker to pick it up\n", ri.Name, configArg(cfgPath))
+	return nil
+}
+
+// sameAccount is the account of the config that ri would only repeat (nil =
+// none does).
+func sameAccount(accounts []*worker.Account, ri runnerInput) *worker.Account {
+	for _, a := range accounts {
+		runner := a.Runner
+		if runner == "" {
+			runner = "claude"
+		}
+		if a.Kind == "" && a.LoginDir == "" && runner == ri.Name && a.Model == ri.Model && a.Effort == ri.Effort && maps.Equal(a.Env, ri.Env) {
+			return a
 		}
 	}
-	say("\nNext:\n  - route stages to it on the server: skopos workspace pipeline set --stage review --runners %s\n  - review all runners: skopos worker runner list\n  - restart the worker to pick it up\n", ri.Name)
 	return nil
 }
 

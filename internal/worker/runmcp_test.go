@@ -3,7 +3,10 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -235,4 +238,111 @@ func redact(w *Worker, s string) string {
 		return r.Replace(s)
 	}
 	return s
+}
+
+// CheckKey: a key the server refuses is a problem, a server that is down or
+// answers as something else and a workspace out of reach are held back, and
+// a key that reaches everything is silent.
+func TestCheckKey(t *testing.T) {
+	ctx := context.Background()
+	answers := func(body string, workspaces ...string) KeyReport {
+		return CheckKey(ctx, whoamiServerKey(t, "sk_worker", body), "sk_worker", workspaces)
+	}
+	status := func(code int) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	if r := CheckKey(ctx, status(http.StatusUnauthorized), "sk_wrong", []string{"ws"}); len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "refuses the worker's key (401") || len(r.Held) != 0 {
+		t.Fatalf("refused key: %+v", r)
+	}
+	if r := CheckKey(ctx, status(http.StatusNotFound), "sk_worker", nil); len(r.Problems) != 0 || len(r.Held) != 1 || !strings.Contains(r.Held[0], "does not answer as a skopos server") {
+		t.Fatalf("not a skopos server: %+v", r)
+	}
+	if r := CheckKey(ctx, "http://127.0.0.1:1", "sk_worker", nil); len(r.Problems) != 0 || len(r.Held) != 1 || !strings.Contains(r.Held[0], "can't be asked") {
+		t.Fatalf("server down: %+v", r)
+	}
+	if r := answers(`{"root":false,"workspaces":[{"id":"a"}],"key":{"id":"k-7","worker":true}}`, "a", "b"); len(r.Problems) != 0 || len(r.Held) != 1 || !strings.Contains(r.Held[0], "workspace b:") || !strings.Contains(r.Held[0], "k-7") {
+		t.Fatalf("a workspace out of reach: %+v", r)
+	}
+	if r := answers(`{"root":false,"workspaces":[],"key":{"id":"k-7","worker":true}}`, "a"); len(r.Held) != 1 {
+		t.Fatalf("a key that reaches nothing: %+v", r)
+	}
+	for name, body := range map[string]string{
+		"all workspaces":       `{"root":false,"workspaces":[],"key":{"all_workspaces":true,"worker":true}}`,
+		"a server of before":   `{"root":false,"key":{"worker":true}}`,
+		"the workspace itself": `{"root":false,"workspaces":[{"id":"a"}],"key":{"worker":true}}`,
+	} {
+		if r := answers(body, "a"); len(r.Problems)+len(r.Held)+len(r.Notes) != 0 {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	if r := answers(`{"root":false,"key":{"admin":true}}`); len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "admin") {
+		t.Fatalf("admin key: %+v", r)
+	}
+}
+
+// ServerOpen: a server without authentication answers as root without a
+// key; the root-key warning is then no advice.
+func TestServerOpen(t *testing.T) {
+	ctx := context.Background()
+	open := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"root":true}`)) }))
+	defer open.Close()
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer closed.Close()
+	if ok, err := ServerOpen(ctx, open.URL); err != nil || !ok {
+		t.Fatalf("no authentication: %v %v", ok, err)
+	}
+	if ok, err := ServerOpen(ctx, closed.URL); err != nil || ok {
+		t.Fatalf("a server that asks for a key: %v %v", ok, err)
+	}
+	if _, err := ServerOpen(ctx, "http://127.0.0.1:1"); err == nil {
+		t.Fatal("a server that is down is no answer")
+	}
+	if warn, err := CheckWorkerKey(ctx, open.URL, "anything"); err != nil || warn != nil {
+		t.Fatalf("no root-key warning without authentication: %v %v", warn, err)
+	}
+}
+
+// ClaudeLoginStatus asks the CLI, once per login, only about accounts
+// without a credential of their own, and takes only a clear no as a finding.
+func TestClaudeLoginStatus(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	write := func(answer string, code int) {
+		t.Helper()
+		script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s\necho '%s'\nexit %d\n", calls, answer, code)
+		if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	for _, k := range claudeAuthEnvs {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	cfg := &Config{Bin: "claude", Accounts: []*Account{
+		{Name: "host"}, {Name: "host-again", Runner: "claude", Model: "opus"},
+		{Name: "token", Env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "x"}},
+		{Name: "glm", Runner: "opencode"},
+	}}
+	write(`{"loggedIn": false}`, 1)
+	got := cfg.ClaudeLoginStatus(context.Background(), dir)
+	if len(got) != 2 || !strings.HasPrefix(got[0], "account host: Claude Code is not logged in") || !strings.HasPrefix(got[1], "account host-again:") {
+		t.Fatalf("not logged in: %v", got)
+	}
+	if raw, _ := os.ReadFile(calls); string(raw) != "auth status --json\n" {
+		t.Fatalf("one question per login: %q", raw)
+	}
+	write(`{"loggedIn": true}`, 0)
+	if got := cfg.ClaudeLoginStatus(context.Background(), dir); len(got) != 0 {
+		t.Fatalf("logged in: %v", got)
+	}
+	write("error: unknown command auth", 1)
+	if got := cfg.ClaudeLoginStatus(context.Background(), dir); len(got) != 0 {
+		t.Fatalf("an older Claude Code is no finding: %v", got)
+	}
+	if got := cfg.ClaudeLoginStatus(context.Background(), t.TempDir()); len(got) != 0 {
+		t.Fatalf("a missing CLI is another check's finding: %v", got)
+	}
 }

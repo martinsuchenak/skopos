@@ -28,7 +28,7 @@ func workerInitCmd() *cli.Command {
 		Name:  "init",
 		Usage: "Write an annotated [worker] config section (and skopos-worker.env) — the starting point for a worker install",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "server-url", Usage: "Prefill [client] server_url (the skopos server this worker polls)"},
+			&cli.StringFlag{Name: "server-url", Usage: "The skopos server this worker polls: written as [client] server_url, or to skopos-worker.env when the config's [client] names another server"},
 			&cli.StringSliceFlag{Name: "workspace", Usage: "Workspace ID to emit a [worker.repos.<id>] block for (repeatable; placeholder values to fill in)"},
 			&cli.StringSliceFlag{Name: "repo", Usage: "The workspace's local clone, <workspace>=<path> (or just <path> with one workspace); repeatable"},
 			&cli.BoolFlag{Name: "clone", Usage: "Clone a repo that isn't at its path yet (https://<workspace>.git, with your git credentials)"},
@@ -41,10 +41,15 @@ func workerInitCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
+			if o.Client, err = readClientSection(cfgPath); err != nil {
+				return err
+			}
 			interactive := stdinIsTerminal()
 			in := bufio.NewReader(os.Stdin)
 			if interactive {
 				askWorkerInit(in, os.Stdout, &o, promptSecret)
+			} else {
+				dropForeignKey(os.Stdout, &o)
 			}
 			repos, secrets, err := prepareWorkerRepos(ctx, os.Stdout, o)
 			if err != nil {
@@ -105,8 +110,10 @@ func runWorkerInitRepos(out io.Writer, configPath, serverURL string, repos []rep
 			return fmt.Errorf("%s already has a [worker] section — edit it directly", configPath)
 		}
 		updated := install.ReplaceTOMLSection(string(raw), "worker", section)
-		// --server-url is honored when the file has no [client] yet; an
-		// existing [client] wins (it may hold a deliberately chosen URL).
+		// --server-url goes in [client] when the file has none yet. An
+		// existing [client] stays as it is: this machine's agents and CLI
+		// use it. The worker's own server then goes in its env file, which
+		// wins over [client] for the worker alone.
 		if serverURL != "" && !hasTOMLSection(updated, "client") {
 			updated = install.ReplaceTOMLSection(updated, "client", clientSectionTOML(serverURL))
 			_, _ = fmt.Fprintf(out, "Added a [client] section (no server URL was configured before)\n")
@@ -133,6 +140,17 @@ func runWorkerInitRepos(out io.Writer, configPath, serverURL string, repos []rep
 	if err := writeWorkerEnvFile(out, configPath); err != nil {
 		return err
 	}
+	serverURL, own, err := settleWorkerServer(out, configPath, serverURL)
+	if err != nil {
+		return err
+	}
+	if own && secrets["SKOPOS_API_KEY"] == "" {
+		// An empty line to fill in. It also keeps [client]'s key, which is
+		// for another server, from standing in for the worker's.
+		if _, err := appendEnvVar(workerEnvFilePath(configPath), "SKOPOS_API_KEY", ""); err != nil {
+			return err
+		}
+	}
 	keys := make([]string, 0, len(secrets))
 	for k := range secrets {
 		keys = append(keys, k)
@@ -153,17 +171,42 @@ func runWorkerInitRepos(out io.Writer, configPath, serverURL string, repos []rep
 	_, _ = fmt.Fprint(out, "\nNext steps:\n")
 	n := 0
 	step := func(s string) { n++; _, _ = fmt.Fprintf(out, "  %d. %s\n", n, s) }
-	if secrets["SKOPOS_API_KEY"] == "" {
+	if secrets["SKOPOS_API_KEY"] == "" && !serverTakesNoKey(serverURL) {
 		step("skopos key create --name <this-host> --workspace <workspace-id> --worker   # the worker's key")
 		step("put it in skopos-worker.env as SKOPOS_API_KEY=")
 	}
 	if len(repos) == 0 {
 		step("fill in the repos blocks (setup, checks, push; a path only for a clone you made)")
 	}
-	step("skopos worker runner add                                         # more agent runners + accounts (wizard)")
-	step("skopos worker runner test                                        # one real prompt per account")
-	step("skopos worker check && skopos worker install                     # launchd/systemd service")
+	at := configArg(configPath)
+	step("skopos worker runner add" + at + "   # more agent runners + accounts (wizard)")
+	step("skopos worker runner test" + at + "   # one real prompt per account")
+	step("skopos worker check" + at + " && skopos worker install" + at + "   # launchd/systemd service")
 	return nil
+}
+
+// settleWorkerServer makes the worker use serverURL when the config's
+// [client] names another server, by putting it in the env file, and returns
+// the server the worker will use, and whether that is one of its own.
+func settleWorkerServer(out io.Writer, configPath, serverURL string) (server string, own bool, err error) {
+	client, err := readClientSection(configPath)
+	if err != nil {
+		return "", false, err
+	}
+	if serverURL == "" || sameServer(serverURL, client.ServerURL) {
+		return client.ServerURL, false, nil
+	}
+	envPath := workerEnvFilePath(configPath)
+	added, err := appendEnvVar(envPath, "SKOPOS_SERVER_URL", serverURL)
+	if err != nil {
+		return "", false, err
+	}
+	if !added {
+		_, _ = fmt.Fprintf(out, "%s already sets SKOPOS_SERVER_URL — left as it is; change it there if the worker's server is %s\n", envPath, serverURL)
+		return serverURL, true, nil
+	}
+	_, _ = fmt.Fprintf(out, "%s names another server (%s), which this machine's agents and CLI keep.\nThe worker uses %s: SKOPOS_SERVER_URL in %s\n", configPath, client.ServerURL, serverURL, envPath)
+	return serverURL, true, nil
 }
 
 // writeWorkerEnvFile creates skopos-worker.env next to the config if absent
@@ -343,6 +386,8 @@ type workerInitOptions struct {
 	Push       string // github | gitea | none | auto
 	TokenEnv   string
 	APIKey     string // SKOPOS_API_KEY from the environment, or asked
+	ShellURL   string // SKOPOS_SERVER_URL from the environment: whose key that is
+	Client     clientConfig
 	Token      string // the push token, from the environment, or asked
 	// The claude account's credential from the environment
 	// (claudeEnvKeys); none = the machine's own Claude login.
@@ -359,6 +404,7 @@ func workerInitOptionsFrom(cmd *cli.Command) (workerInitOptions, error) {
 		Push:       strings.ToLower(strings.TrimSpace(cmd.GetString("push"))),
 		TokenEnv:   strings.TrimSpace(cmd.GetString("push-token-env")),
 		APIKey:     os.Getenv("SKOPOS_API_KEY"),
+		ShellURL:   os.Getenv("SKOPOS_SERVER_URL"),
 	}
 	o.ClaudeEnv, o.ClaudeValue = claudeCredential()
 	switch o.Push {
@@ -390,6 +436,32 @@ func workerInitOptionsFrom(cmd *cli.Command) (workerInitOptions, error) {
 	return o, nil
 }
 
+// keyIsFor is the other server the environment's SKOPOS_API_KEY belongs to:
+// the one SKOPOS_SERVER_URL names beside it, or the one [client] has the same
+// key for ("" = nothing says it is not for the worker's server).
+func (o *workerInitOptions) keyIsFor() string {
+	server := cmp.Or(o.ServerURL, o.Client.ServerURL)
+	switch {
+	case o.APIKey == "" || server == "":
+		return ""
+	case o.ShellURL != "":
+		if !sameServer(o.ShellURL, server) {
+			return o.ShellURL
+		}
+	case o.APIKey == o.Client.APIKey && o.Client.ServerURL != "" && !sameServer(o.Client.ServerURL, server):
+		return o.Client.ServerURL
+	}
+	return ""
+}
+
+// dropForeignKey leaves out an environment's key that is for another server.
+func dropForeignKey(out io.Writer, o *workerInitOptions) {
+	if other := o.keyIsFor(); other != "" {
+		_, _ = fmt.Fprintf(out, "SKOPOS_API_KEY in this environment is the key for %s, so the worker does not get it.\n", other)
+		o.APIKey = ""
+	}
+}
+
 // askWorkerInit fills in, at a terminal, what neither flags nor the
 // environment gave: the server, a workspace, the worker key, each clone
 // (offering to clone it), and the push token for GitHub repos.
@@ -407,7 +479,18 @@ func askWorkerInit(in *bufio.Reader, out io.Writer, o *workerInitOptions, secret
 			o.Workspaces = []string{ws}
 		}
 	}
-	if o.APIKey == "" {
+	dropForeignKey(out, o)
+	if o.APIKey != "" {
+		// Often the key this machine's agents use, which may do more or less
+		// than a worker's.
+		say("\nSKOPOS_API_KEY is set in this shell.\n")
+		if a := strings.ToLower(promptTo(in, out, "Is it the key you made for this worker? [y/N]", "")); !strings.HasPrefix(a, "y") {
+			o.APIKey = ""
+		}
+	}
+	if o.APIKey == "" && serverTakesNoKey(o.ServerURL) {
+		say("\n%s asks for no key, so the worker needs none.\n", o.ServerURL)
+	} else if o.APIKey == "" {
 		say("\nThe worker's key: mint one with the root key, e.g.\n  skopos key create --name %s --workspace %s --worker\n", hostName(), o.Workspaces[0])
 		o.APIKey = secret(in, out, "Worker key (Enter to add it to skopos-worker.env later)")
 	}

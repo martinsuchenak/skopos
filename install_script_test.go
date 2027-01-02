@@ -45,9 +45,10 @@ func TestInstallScript(t *testing.T) {
 			t.Fatal(err)
 		}
 		// --version answers; anything else (worker init/check/install) is
-		// logged, one call per line, and succeeds unless CHECK_FAILS is set.
+		// logged, one call per line, and succeeds unless CHECK_EXIT says
+		// how worker check ends.
 		bin := []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo skopos version " + version + " '(test)'; exit 0; fi\n" +
-			"echo \"$*\" >> " + calls + "\n[ \"$2\" = check ] && [ -n \"$CHECK_FAILS\" ] && exit 1\nexit 0\n")
+			"echo \"$*\" >> " + calls + "\n[ \"$2\" = check ] && exit \"${CHECK_EXIT:-0}\"\nexit 0\n")
 		sum := sha256.Sum256(bin)
 		if tamper {
 			bin = []byte("#!/bin/sh\necho evil " + version + "\n")
@@ -115,13 +116,14 @@ func TestInstallScript(t *testing.T) {
 	// given), worker check, and worker install when the check passes.
 	home := t.TempDir()
 	cfg := filepath.Join(home, ".config", "skopos", "skopos-config.toml")
+	wantOK := true
 	worker := func(env []string, args ...string) (string, []string) {
 		t.Helper()
 		_ = os.Remove(calls)
 		cmd := exec.Command("sh", append([]string{"install.sh", "--version", "9.2.0"}, args...)...)
 		cmd.Env = append(append(os.Environ(), "SKOPOS_DOWNLOAD_URL=file://"+mirror, "SKOPOS_INSTALL_DIR="+dest, "HOME="+home), env...)
 		out, err := cmd.CombinedOutput()
-		if err != nil {
+		if (err == nil) != wantOK {
 			t.Fatalf("install --worker: %v\n%s", err, out)
 		}
 		b, _ := os.ReadFile(calls)
@@ -139,13 +141,35 @@ func TestInstallScript(t *testing.T) {
 	}
 
 	// A config with a [worker] section is kept; a failing check stops before
-	// the service and says what's next.
+	// the service, says what's next, and fails the script.
 	if err := os.WriteFile(cfg, []byte("[worker]\nid = \"worker-x\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, got = worker([]string{"CHECK_FAILS=1"}, "--worker")
+	wantOK = false
+	out, got = worker([]string{"CHECK_EXIT=1"}, "--worker")
 	if strings.Join(got, "\n") != "worker check --config "+cfg || !strings.Contains(out, "already has a [worker] section") ||
-		!strings.Contains(out, "The worker isn't ready yet") {
+		!strings.Contains(out, "fix what's\nlisted above in "+cfg) {
+		t.Fatalf("calls %v\n%s", got, out)
+	}
+	// A complete config waiting for something else (exit 3: the server is
+	// down, say) is not called one to fix. The commands it prints survive a
+	// path with a space and a $.
+	odd := filepath.Join(home, "my $conf", "w.toml")
+	if err := os.MkdirAll(filepath.Dir(odd), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(odd, []byte("[worker]\nid = \"worker-x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, got = worker([]string{"CHECK_EXIT=3", "SKOPOS_CONFIG=" + odd}, "--worker")
+	if strings.Join(got, "\n") != "worker check --config "+odd || !strings.Contains(out, "config is OK") || strings.Contains(out, "fix what's") ||
+		!strings.Contains(out, "worker install --config '"+odd+"'") {
+		t.Fatalf("calls %v\n%s", got, out)
+	}
+	// Without the service, a passing check is a success.
+	wantOK = true
+	out, got = worker(nil, "--worker", "--no-service")
+	if strings.Join(got, "\n") != "worker check --config "+cfg || !strings.Contains(out, "Start it as a service") {
 		t.Fatalf("calls %v\n%s", got, out)
 	}
 }

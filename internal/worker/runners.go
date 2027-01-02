@@ -272,19 +272,91 @@ var claudeAuthEnvs = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAU
 // checked.
 func claudeLoginProblem(env map[string]string) string {
 	dir := env["CLAUDE_CONFIG_DIR"]
-	if dir == "" {
+	if dir == "" || hasClaudeCredential(env) {
 		return ""
-	}
-	for _, k := range claudeAuthEnvs {
-		if _, ok := env[k]; ok {
-			return ""
-		}
 	}
 	file := ".credentials.json"
 	if runtime.GOOS == "darwin" {
 		file = ""
 	}
 	return loginDirProblem(expandHome(dir, userHome()), file, "CLAUDE_CONFIG_DIR="+dir+" claude   (then /login)")
+}
+
+// ClaudeLoginStatus reports the claude accounts whose login Claude Code
+// itself says is missing (`claude auth status`), run as an agent run would
+// be: the account's env, this host's own login otherwise. LoginProblems only
+// looks for files, and says nothing of the host's login. Accounts with a
+// credential in their env are not asked about, and a Claude Code without the
+// command, or one that answers something else, is no finding. It starts a
+// process per account, so it is for `worker check` and `worker install`.
+func (c *Config) ClaudeLoginStatus(ctx context.Context, pathEnv string) []string {
+	var out []string
+	asked := map[string]string{} // one answer per CLI and login directory
+	for _, a := range c.FileAccounts() {
+		kind, bin := a.Kind, c.Bin
+		if kind == "" {
+			_, kind = c.runnerSpec(accountRunner(a))
+			bin = c.RunnerBin(accountRunner(a))
+		}
+		if kind != "claude" {
+			continue
+		}
+		if bin == "" {
+			bin = "claude"
+		}
+		env := c.agentEnv(a)
+		if a.LoginDir != "" {
+			env["CLAUDE_CONFIG_DIR"] = a.LoginDir
+		}
+		if hasClaudeCredential(env) || claudeLoginProblem(env) != "" {
+			continue // nothing to ask, or LoginProblems reports it
+		}
+		dir := env["CLAUDE_CONFIG_DIR"]
+		p, done := asked[bin+"\x00"+dir]
+		if !done {
+			p = claudeStatusProblem(ctx, bin, pathEnv, env)
+			asked[bin+"\x00"+dir] = p
+		}
+		if p != "" {
+			out = append(out, "account "+a.Name+": "+p)
+		}
+	}
+	return out
+}
+
+func claudeStatusProblem(ctx context.Context, bin, pathEnv string, env map[string]string) string {
+	path, err := lookPathIn(bin, pathEnv)
+	if err != nil {
+		return "" // the runner check reports a missing CLI
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, path, "auth", "status", "--json")
+	fix := "claude   (then /login)"
+	for k, v := range env {
+		if k == "CLAUDE_CONFIG_DIR" {
+			fix = "CLAUDE_CONFIG_DIR=" + v + " " + fix
+			v = expandHome(v, userHome())
+		}
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	raw, _ := cmd.Output() // it exits 1 when nobody is logged in
+	var st struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(raw, &st) != nil || st.LoggedIn == nil || *st.LoggedIn {
+		return ""
+	}
+	return "Claude Code is not logged in — log in as the user the worker runs as: " + fix + ", or give the account a token (claude setup-token) or an API key: skopos worker runner add"
+}
+
+func hasClaudeCredential(env map[string]string) bool {
+	for _, k := range claudeAuthEnvs {
+		if _, ok := env[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // loginDirProblem reports a login directory that is missing, unreadable, or

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -59,6 +60,7 @@ func workerCmd() *cli.Command {
 			// The env file loads FIRST (review H1): flag env vars were
 			// resolved at parse time, so anything it provides must be
 			// picked up explicitly below, flag → environment → config.
+			shell := readShellEnv()
 			fileKeys, warnings, err := loadWorkerEnvFile(workerEnvFileFlag(cmd))
 			if err != nil {
 				return err
@@ -67,15 +69,36 @@ func workerCmd() *cli.Command {
 			if err := srvurl.SetDNSServer(resolveWorkerSetting(cmd.GetString("dns-server"), "SKOPOS_DNS_SERVER", "")); err != nil {
 				return err
 			}
-			clientCfg, err := readClientSection(cmd.GetString("config"))
+			cfgPath := findWorkerConfigFile(cmd)
+			clientCfg, err := readClientSection(cfgPath)
 			if err != nil {
 				return err
 			}
-			key := resolveClientSetting(cmd.GetString("api-key"), "SKOPOS_API_KEY", "", clientCfg.APIKey)
-			if key == "" {
-				return fmt.Errorf("--api-key or SKOPOS_API_KEY is required (mint a worker-scoped key: skopos key create --name <host> --workspace <id>)")
-			}
 			home, _ := os.UserHomeDir()
+			serverURL := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
+			key, foreignKey := workerKey(cmd.GetString("api-key"), serverURL, clientCfg, fileKeys)
+			if stdinIsTerminal() {
+				if n := shell.shellNote(workerEnvFileFlag(cmd), clientCfg, serverURL, key, "skopos worker"+configArg(cfgPath)); n != "" {
+					_, _ = fmt.Fprintln(os.Stderr, "WARNING: "+n)
+				}
+			}
+			if key == "" {
+				// A server on this machine without authentication takes no
+				// key. One that is not up yet may be such a server (both
+				// start at boot), so only one that asks for a key is a
+				// reason to stop.
+				open, oerr := serverOpen(ctx, expandTilde(serverURL, home))
+				switch {
+				case oerr != nil:
+					warnings = append(warnings, fmt.Sprintf("no API key, which only a server without authentication accepts, and %s can't be asked yet: %v", serverURL, oerr))
+				case !open:
+					why := ""
+					if foreignKey {
+						why = ", and " + foreignKeyNote(clientCfg)
+					}
+					return fmt.Errorf("--api-key or SKOPOS_API_KEY is required: %s asks for a key%s (mint a worker-scoped one: skopos key create --name <host> --workspace <id> --worker)", serverURL, why)
+				}
+			}
 			cfg := &worker.Config{
 				ID:         resolveWorkerSetting(cmd.GetString("worker-id"), "SKOPOS_WORKER_ID", ""),
 				StateDir:   resolveWorkerSetting(cmd.GetString("state-dir"), "SKOPOS_WORKER_STATE", defaultStateDir),
@@ -85,7 +108,7 @@ func workerCmd() *cli.Command {
 			// accounts, timeouts, MCP deny) rides on top when present.
 			// StateDir stays unexpanded here so the config comparison sees
 			// the flag default — Default() expands ~ for everything (H2).
-			if err := loadWorkerConfigFile(cfg, cmd.GetString("config")); err != nil {
+			if err := loadWorkerConfigFile(cfg, cfgPath); err != nil {
 				return err
 			}
 			if err := cfg.Default(home); err != nil {
@@ -96,7 +119,7 @@ func workerCmd() *cli.Command {
 			}
 			// What a kit's sandboxed commands may not read: this worker's
 			// own env file and config.
-			cfg.SetSecretFiles(workerEnvFileFlag(cmd), configFileFor(cmd))
+			cfg.SetSecretFiles(workerEnvFileFlag(cmd), cfgPath)
 
 			// The log output (--log-output-url): the worker's own lines and
 			// every run's log go there too. Read through the env file, like
@@ -112,10 +135,14 @@ func workerCmd() *cli.Command {
 			for _, warn := range append(warnings, cfg.AccountWarnings()...) {
 				log.Warn(warn)
 			}
+			// Not a reason to stop: the worker may have run this way for long
+			// (see workerKey). `worker check` and `worker install` refuse it.
+			if foreignKey && key != "" {
+				log.Error("the worker has no key of its own: "+foreignKeyNote(clientCfg)+", and is sent there all the same. Set SKOPOS_API_KEY in skopos-worker.env", "server", serverURL)
+			}
 			for _, warn := range cfg.WrapperWarnings() {
 				log.Warn(warn)
 			}
-			serverURL := resolveClientSetting(cmd.GetString("server-url"), "SKOPOS_SERVER_URL", "http://localhost:8080", clientCfg.ServerURL)
 			client := worker.NewClient(expandTilde(serverURL, home), key)
 			client.SetPollInterval(cfg.PollEvery)
 			w := worker.New(cfg, client, log)
@@ -257,7 +284,7 @@ func resolveWorkerSetting(flagVal, envName, flagDefault string) string {
 // skopos-worker.env next to the config when it exists (the service installs
 // never embed secrets in the unit/plist — the daemon pulls them in itself).
 func workerEnvFileFlag(cmd *cli.Command) string {
-	return defaultWorkerEnvFile(configFileFor(cmd), cmd.GetString("env-file"))
+	return defaultWorkerEnvFile(findWorkerConfigFile(cmd), cmd.GetString("env-file"))
 }
 
 // defaultWorkerEnvFile is the shared lookup for the daemon, check and
@@ -275,8 +302,8 @@ func defaultWorkerEnvFile(configPath, explicit string) string {
 
 // readClientSection reads [client] from the config file (the last fallback
 // for the server URL and API key).
-func readClientSection(configPath string) (struct{ ServerURL, APIKey string }, error) {
-	var out struct{ ServerURL, APIKey string }
+func readClientSection(configPath string) (clientConfig, error) {
+	var out clientConfig
 	var file struct {
 		Client struct {
 			ServerURL string `toml:"server_url"`
@@ -316,18 +343,38 @@ func resolveClientSetting(flagVal, envName, flagDefault, cfgVal string) string {
 // already set — the real environment always wins. It accepts the usual
 // dotenv forms (quoted values, `export` prefixes, spaces around `=`) and
 // returns the keys it set (the scrubber drops them from agent runs) plus
-// warnings (a group/world-readable file holds secrets).
+// warnings (a group/world-readable file holds secrets). A line with no value
+// gives way to a later one that has a value.
 func loadWorkerEnvFile(path string) (keys []string, warnings []string, err error) {
 	if path == "" {
 		return nil, nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	vars, err := readEnvFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading env file: %w", err)
+		return nil, nil, err
 	}
 	if st, serr := os.Stat(path); serr == nil && st.Mode().Perm()&0o077 != 0 {
 		warnings = append(warnings, fmt.Sprintf("%s is group/world readable (chmod 600 %s) — it holds secrets", path, path))
 	}
+	for _, kv := range vars {
+		k, v := kv[0], kv[1]
+		if cur, exists := os.LookupEnv(k); !exists {
+			_ = os.Setenv(k, v)
+			keys = append(keys, k)
+		} else if cur == "" && slices.Contains(keys, k) {
+			_ = os.Setenv(k, v)
+		}
+	}
+	return keys, warnings, nil
+}
+
+// readEnvFile is the file's KEY=VALUE lines, in order.
+func readEnvFile(path string) ([][2]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading env file: %w", err)
+	}
+	var vars [][2]string
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -336,19 +383,16 @@ func loadWorkerEnvFile(path string) (keys []string, warnings []string, err error
 		line = strings.TrimPrefix(line, "export ")
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, nil, fmt.Errorf("%s: not KEY=VALUE: %q", path, line)
+			return nil, fmt.Errorf("%s: not KEY=VALUE: %q", path, line)
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
 			v = v[1 : len(v)-1]
 		}
-		if _, exists := os.LookupEnv(k); !exists {
-			_ = os.Setenv(k, v)
-			keys = append(keys, k)
-		}
+		vars = append(vars, [2]string{k, v})
 	}
-	return keys, warnings, nil
+	return vars, nil
 }
 
 func expandTilde(p, home string) string {

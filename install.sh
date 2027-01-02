@@ -16,6 +16,7 @@
 #       --workspace github.com/you/repo [--repo PATH] [--clone] [--push github|gitea|none] [--no-service]
 # Unattended (no terminal): SKOPOS_API_KEY and GH_TOKEN come from the
 # environment, never from arguments. The config is ~/.config/skopos/skopos-config.toml.
+# It exits with an error when the worker check fails, and then starts no service.
 #
 # A worker running this binary upgrades itself to the server's release (the
 # directory is the worker's own, so it can replace the file). Nothing else to
@@ -37,6 +38,13 @@ say() { printf '%s\n' "$*"; }
 fail() { printf 'skopos install: %s\n' "$*" >&2; exit 1; }
 # quote: one shell word, safe to eval.
 quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# word: quote, for a command to show: left plain when it needs no quotes.
+word() {
+	case "$1" in
+	*[!A-Za-z0-9/._+:,@%-]* | "") quote "$1" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
 init_arg() { INIT_ARGS="$INIT_ARGS $(quote "$1") $(quote "$2")"; }
 
 while [ $# -gt 0 ]; do
@@ -53,7 +61,7 @@ while [ $# -gt 0 ]; do
 		WORKER=1; init_arg "$1" "$2"; shift 2 ;;
 	--server-url=* | --workspace=* | --repo=* | --push=*)
 		WORKER=1; init_arg "${1%%=*}" "${1#*=}"; shift ;;
-	-h | --help) sed -n '2,28p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,24p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) fail "unknown option: $1 (--version, --dir, --worker, --server-url, --workspace, --repo, --clone, --push, --no-service)" ;;
 	esac
 done
@@ -191,20 +199,37 @@ if [ "$WORKER" = 1 ]; then
 		fi
 	fi
 	say ""
-	if "$DEST" worker check --config "$CONFIG"; then
+	CHECK=0
+	"$DEST" worker check --config "$CONFIG" || CHECK=$?
+	RUN_CHECK="$(word "$DEST") worker check --config $(word "$CONFIG")"
+	RUN_INSTALL="$(word "$DEST") worker install --config $(word "$CONFIG")"
+	case "$CHECK" in
+	0)
 		if [ "$SERVICE" = 1 ]; then
 			"$DEST" worker install --config "$CONFIG" || fail "worker install failed"
 			# The service now runs $DEST: nothing for the check below to report.
 			exit 0
 		fi
-		say "Start it as a service: $DEST worker install --config $CONFIG"
-	else
+		say "Start it as a service: $RUN_INSTALL"
+		exit 0
+		;;
+	3)
+		# The config is complete: a server that is down, say.
 		say ""
-		say "The worker isn't ready yet: fix what's listed above in $CONFIG"
-		say "(secrets in $(dirname "$CONFIG")/skopos-worker.env), then:"
-		say "  $DEST worker check --config $CONFIG && $DEST worker install --config $CONFIG"
-	fi
-	exit 0
+		say "skopos is installed and the worker's config is OK, but this didn't start the"
+		say "worker service: what's listed above isn't ready yet. Once it is, run:"
+		say "  $RUN_CHECK && $RUN_INSTALL"
+		;;
+	*)
+		say ""
+		say "skopos is installed, but this didn't start the worker service: fix what's"
+		say "listed above in $CONFIG"
+		say "(secrets in $(dirname "$CONFIG")/skopos-worker.env), then run:"
+		say "  $RUN_CHECK && $RUN_INSTALL"
+		;;
+	esac
+	# Not set up, so a script that runs this can tell.
+	exit 1
 fi
 
 if [ "$FIRST" = 1 ]; then

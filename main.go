@@ -115,7 +115,7 @@ func main() {
 
 	if err := app.Execute(context.Background()); err != nil {
 		printError(err)
-		os.Exit(1)
+		os.Exit(cmd.ExitCode(err))
 	}
 }
 

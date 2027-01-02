@@ -60,6 +60,23 @@ func configFileFor(cmd *cli.Command) string {
 	return configFileName
 }
 
+// findConfigFile is configFileFor for a command that reads a config that is
+// already there: the file --config names, else skopos-config.toml here, else
+// in ~/.config/skopos, where the installer puts a worker's and
+// `skopos install` the client's. The same order main.go reads flags from.
+func findConfigFile(cmd *cli.Command) string {
+	return findConfig(configFileFor(cmd))
+}
+
+func findConfig(cfgPath string) string {
+	if !fileExists(cfgPath) && !filepath.IsAbs(cfgPath) {
+		if global := filepath.Join(GlobalConfigPath(), cfgPath); fileExists(global) {
+			return global
+		}
+	}
+	return cfgPath
+}
+
 // setupOut is the output sink (an io.Writer, swapped in tests).
 var setupOut io.Writer = os.Stdout
 

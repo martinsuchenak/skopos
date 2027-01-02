@@ -103,8 +103,9 @@ func TestWorkerInitAppendsToExisting(t *testing.T) {
 	}
 }
 
-// --server-url on an existing config without [client] adds the section; an
-// existing [client] wins.
+// --server-url on an existing config without [client] adds the section. An
+// existing [client] stays (this machine's agents use it), and the worker
+// gets the server it was given through its env file.
 func TestWorkerInitServerURLOnExisting(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "skopos-config.toml")
@@ -123,17 +124,38 @@ func TestWorkerInitServerURLOnExisting(t *testing.T) {
 		t.Fatalf("existing sections must survive:\n%s", raw)
 	}
 
+	if env, _ := os.ReadFile(workerEnvFilePath(cfgPath)); strings.Contains(string(env), "SKOPOS_SERVER_URL") {
+		t.Fatalf("[client] names the server already:\n%s", env)
+	}
+
 	// An existing [client] is left alone.
 	other := filepath.Join(dir, "other.toml")
 	if err := os.WriteFile(other, []byte("[client]\nserver_url = \"https://chosen.example\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runWorkerInit(&bytes.Buffer{}, other, "https://ignored.example", nil); err != nil {
+	out.Reset()
+	if err := runWorkerInit(&out, other, "https://workers.example", nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ = os.ReadFile(other)
-	if strings.Contains(string(raw), "ignored.example") || !strings.Contains(string(raw), "chosen.example") {
-		t.Fatalf("existing [client] must win over --server-url:\n%s", raw)
+	if strings.Contains(string(raw), "workers.example") || !strings.Contains(string(raw), "chosen.example") {
+		t.Fatalf("existing [client] must stay:\n%s", raw)
+	}
+	env, _ := os.ReadFile(workerEnvFilePath(other))
+	if !strings.Contains(string(env), "\nSKOPOS_SERVER_URL=https://workers.example\n") || !strings.Contains(out.String(), "names another server (https://chosen.example)") {
+		t.Fatalf("the worker's server must be in its env file, and said so:\n%s\n%s", env, out.String())
+	}
+
+	// The same server, written another way, is the same server.
+	same := filepath.Join(t.TempDir(), "same.toml")
+	if err := os.WriteFile(same, []byte("[client]\nserver_url = \"https://chosen.example/\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWorkerInit(&bytes.Buffer{}, same, "https://chosen.example", nil); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := os.ReadFile(workerEnvFilePath(same)); strings.Contains(string(env), "SKOPOS_SERVER_URL") {
+		t.Fatalf("nothing to settle:\n%s", env)
 	}
 }
 
